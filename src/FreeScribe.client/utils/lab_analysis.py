@@ -35,7 +35,7 @@ CHF:
 - CHFFollowUpStandingQ3months (CHF Standing Order Q3M)
 - thiazideFollowUp (CHF Follow-up post thiazide - should be checked when a thiazide drug is started, stopped, increased or decreased - HCTZ/hydrochlorothiazide, Indapamide, chlorthalidone)
 - SGLT2FollowUp (CHF Follow-up post SGLT2 - should be checked when a SGLT2 drug is started, stopped, increased or decreased - dapagliflozin/Forxiga, Canagliflozin, empagliflozin/Jardiance)
-- extended lytes (CHF Follow-up post extended lytes - should be checked when extended electrolytes are mentioned, or when potassium/magnesium is mentioned by itself)
+- extended lytes (CHF Follow-up post extended lytes - should be checked when electrolytes/lytes, extended electrolytes, potassium (K+) or magnesium (Mg) are requested WITHOUT renal/kidney function; also when magnesium is requested together with renal/kidney function, since RenalFunction has no magnesium)
 
 CKD STAGE 3:
 - CKDAnnual (CKD Annual)
@@ -65,7 +65,7 @@ OTHERS:
 - LFT (LFTs - check if LFTs are requested)
 - AcuteElevatedLFT (LFT Elevation Acute)
 - ChronicElevatedLFT (LFT Elevation Chronic)
-- RenalFunction (check if renal function, kidney function and electrolytes, or kidney function tests are requested, or if any ACe inhibitor or ARB is started/stopped/increased/decreased: Ramipril/Altace, Coversyl/perindopril, Mavik/Trandolapril, Enalapril, Quinapril, Atacand/Candesartan, Diovan/valsartan, Olmetec/Olmesartan, Micardis/Telmisartan, Losartan)
+- RenalFunction (the lowest level: Na, K, Cl, creatinine only. Check if renal function, kidney function or kidney function tests are requested, with or without electrolytes/potassium, or if any ACe inhibitor or ARB is started/stopped/increased/decreased: Ramipril/Altace, Coversyl/perindopril, Mavik/Trandolapril, Enalapril, Quinapril, Atacand/Candesartan, Diovan/valsartan, Olmetec/Olmesartan, Micardis/Telmisartan, Losartan)
 - Thrombosisscreen (Thrombosis screen)
 - TSHStandingorder (TSH Standing Order)
 - UrineC&S (Urine C&S - UTI)
@@ -85,6 +85,12 @@ CRITICAL RULES:
 
 Example PLAN snippet: "Check lipid profile and CBC."
 Correct response: ["DyslipidemiaOnStatin", "CompleteBloodCount"]
+
+Example PLAN snippet: "Recheck electrolytes in 1 week."
+Correct response: ["extended lytes"]
+
+Example PLAN snippet: "Check renal function and potassium in 1 week."
+Correct response: ["RenalFunction "]
 
 Example PLAN snippet: "repeat chf follow-up labs in 2 weeks to recheck renal function and electrolytes while patient remains on Lasix."
 Correct response: ["RenalFunction ", "CHFFollowUp"]
