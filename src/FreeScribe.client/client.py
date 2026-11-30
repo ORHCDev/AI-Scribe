@@ -2478,17 +2478,19 @@ def _open_requisition_eform(requisition_period: str, requisition_period_reason: 
                 except Exception as e:
                     print(f'Could not re-tick "ecg" for the Holter ({type(e).__name__}): {e}')
 
-            # The indication the PLAN gives for each ticked test replaces whatever the box holds (carried
-            # over from the last form, or written by Dater). Without one from the PLAN the box is left as is.
+            # Indications come only from the PLAN: the one the PLAN gives for each ticked test replaces
+            # whatever the box holds (carried over from the last form, or written by Dater). A box with no
+            # reason from the PLAN (or whose test is not ticked) is emptied, so no old reason is kept.
             for checkbox in med_eform.REQUISITION_INDICATION_TESTS:
                 try:
                     plan_indication = str((indications or {}).get(checkbox) or "").strip()
-                    if not plan_indication or not driver.find_element(By.ID, checkbox).is_selected():
-                        continue
+                    if not driver.find_element(By.ID, checkbox).is_selected():
+                        plan_indication = ""
                     indication = driver.find_element(By.ID, f"{checkbox}-input")
                     indication.clear()
-                    indication.send_keys(plan_indication)
-                    print(f'"{checkbox}" indication: {plan_indication}')
+                    if plan_indication:
+                        indication.send_keys(plan_indication)
+                    print(f'"{checkbox}" indication: ' + ("from the PLAN" if plan_indication else "emptied"))
                 except Exception as e:
                     print(f'Could not fill the "{checkbox}" indication ({type(e).__name__}): {e}')
 
