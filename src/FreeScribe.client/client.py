@@ -3339,7 +3339,7 @@ def chatbot_send_message(text=None, workflow=None, on_result=None, user_label="U
 
             metadata = result.metadata or {}
             summary = metadata.get("evidence_summary")
-            if workflow_type == "evidence_search" and summary:
+            if workflow_type in ("evidence_search", "evidence_rag") and summary:
                 dropdown = EvidenceSummaryDropdown(
                     chat_log_display.scrolled_text,
                     summary,

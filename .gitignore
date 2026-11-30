@@ -51,3 +51,7 @@ auto_eval_report.jsonl
 
 build_info.py
 flagged-transcripts
+
+# Guideline / RCT PDFs and the indexes built from them (copyrighted; kept on each computer)
+src/FreeScribe.client/chatbot/evidence/
+src/FreeScribe.client/chatbot/RAG/guideline_index/
