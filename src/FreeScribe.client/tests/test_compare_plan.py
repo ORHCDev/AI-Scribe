@@ -109,3 +109,10 @@ def test_saved_check():
     assert compare_plan.saved_check(old, old, "Add ezetimibe 10 mg") == (False, "no new measurement in the database")
     assert compare_plan.saved_check(old, None, "x")[0] is False
     assert not compare_plan.saved_check(old, {"id": 3, "dataField": "something else"}, "Add ezetimibe")[0]
+
+
+def test_save_both_script_waits_longer_than_the_ebm_script():
+    js = compare_plan.save_both_js()
+    assert f"}}, {compare_plan.SAVE_WAIT_MS});" in js and "}, 60000);" not in js
+    assert compare_plan.SAVE_SCRIPT_TIMEOUT_S * 1000 > compare_plan.SAVE_WAIT_MS
+    assert "}, 60000);" in ebm.EBM_FRAME_JS  # the EBM prompt's own save is unchanged

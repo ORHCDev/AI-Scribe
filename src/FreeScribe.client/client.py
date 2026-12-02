@@ -2196,8 +2196,8 @@ def save_compare_choice():
 
 
 def save_compare_both(plan_a, plan_b):
-    """Test: A to APLAN and B to APLANB with one EBM form submit (compare_plan.save_both_js). The EBM form
-    has no APLANB field; the database check afterwards says whether Oscar saved the added one."""
+    """A to APLAN and B to APLANB with one EBM form submit (compare_plan.save_both_js). The EBM form has no
+    APLANB field; the database check afterwards says whether Oscar saved the added one."""
     tag = compare_plan.PREFIX
 
     def finish(message):
@@ -2206,7 +2206,7 @@ def save_compare_both(plan_a, plan_b):
 
     js = compare_plan.save_both_js()
     if js is None:
-        messagebox.showwarning(compare_plan.COMPARE_PROMPT, "The EBM form script has changed; this test cannot run.")
+        messagebox.showwarning(compare_plan.COMPARE_PROMPT, "The EBM form script has changed; plan B cannot be saved to APLANB.")
         return
     checked = _ebm_checks()
     if checked is None:
@@ -2214,14 +2214,10 @@ def save_compare_both(plan_a, plan_b):
     demo_no, fid = checked
     if _ebm_patient["demo_no"] != str(demo_no):
         # Not generated for the patient now open (or already saved): never save one patient's plan to another
+        # Never save one patient's plans to another
         messagebox.showwarning(compare_plan.COMPARE_PROMPT, "These plans were not generated for the patient now open "
-                                                            "in Oscar, or they were already saved. Click Generate Note first.")
+                                                            "in Oscar. Click Generate Note for this patient first.")
         return
-    if not messagebox.askyesno(compare_plan.COMPARE_PROMPT,
-                               "TEST: save plan A to APLAN and plan B to APLANB for the patient open in Oscar, "
-                               "with one EBM form submit.\n\nUse a test patient. Continue?"):
-        return
-    _ebm_patient["demo_no"] = None
     db = eform_selection_panel.db_conn
 
     def newest(kind):
@@ -2235,26 +2231,35 @@ def save_compare_both(plan_a, plan_b):
             driver = oscar.driver
             url = oscar.new_eform_template.format(fid=fid, demo_no=int(demo_no))
             driver.switch_to.window(oscar.home_window)
-            driver.set_script_timeout(120)
-            result = driver.execute_async_script(js, url, "save", plan_a, sorted(ebm.CHART_SKIP), plan_b) or {}
+            driver.set_script_timeout(compare_plan.SAVE_SCRIPT_TIMEOUT_S)
+            started = time.time()
+            try:
+                result = driver.execute_async_script(js, url, "save", plan_a, sorted(ebm.CHART_SKIP), plan_b) or {}
+            except Exception as e:  # e.g. Selenium's script timeout: Oscar may still have saved, so check below
+                result = {"error": f"{type(e).__name__}"}
             for error in result.get("errors") or []:
                 print(f"{tag} EBM form script error: {error}")
-            if result.get("missing") or not result.get("saved"):
-                _ebm_patient["demo_no"] = str(demo_no)
-                reason = f"the EBM form has no \"{result['missing']}\"" if result.get("missing") \
-                    else "the EBM form did not finish saving"
-                return root.after(0, finish, f"{ebm.STATUS_PREFIX} Not saved: {reason}.")
+            # "page reloaded" = Oscar answered the submit within SAVE_WAIT_MS; otherwise the database decides
+            print(f"{tag} form script finished in {time.time() - started:.0f}s: "
+                  f"{'page reloaded after submit' if result.get('saved') else 'page did not reload in time'}")
+            if result.get("missing"):
+                return root.after(0, finish, f"{ebm.STATUS_PREFIX} Not saved: the EBM form has no "
+                                             f"\"{result['missing']}\".")
+            # Judged by the database, not by the form page: a slow Oscar can save after the page stops waiting
+            checks = [(kind, plan, *compare_plan.saved_check(before[kind], newest(kind), plan))
+                      for kind, plan in (("APLAN", plan_a), (compare_plan.APLANB_TYPE, plan_b))]
             lines = []
-            for kind, plan in (("APLAN", plan_a), (compare_plan.APLANB_TYPE, plan_b)):
-                ok, note = compare_plan.saved_check(before[kind], newest(kind), plan)
+            for kind, plan, ok, note in checks:
                 lines.append(f"{ebm.STATUS_PREFIX} {kind}: {'saved' if ok else 'NOT saved'} ({note})")
                 print(f"{tag} {kind}: {'saved' if ok else 'not saved'} ({note})")
+            if not result.get("saved") and not any(ok for _k, _p, ok, _n in checks):
+                lines.append(f"{ebm.STATUS_PREFIX} Oscar did not answer the save in time "
+                             f"({result.get('error') or 'no reply'}); it may still be saving. Check the chart.")
             root.after(0, finish, "\n".join(lines) + f"\n\nA (APLAN):\n{plan_a}\n\nB (APLANB):\n{plan_b}")
         except Exception as e:
-            _ebm_patient["demo_no"] = str(demo_no)
             root.after(0, finish, f"{ebm.STATUS_PREFIX} Saving failed ({type(e).__name__}): {e}")
 
-    display_text(f"{ebm.STATUS_PREFIX} Saving A to APLAN and B to APLANB (test)...")
+    display_text(f"{ebm.STATUS_PREFIX} Saving A to APLAN and B to APLANB...")
     threading.Thread(target=worker, daemon=True).start()
 
 

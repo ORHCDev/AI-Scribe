@@ -83,7 +83,7 @@ def with_plan_b(box_text: str, lines: list) -> str:
     return "\n\n".join(part for part in (text, "\n".join([PLAN_B_HEADER] + list(lines))) if part)
 
 
-# ── Test: A -> APLAN and B -> APLANB in one EBM form submit ─────────────────────────────────────────────
+# ── A -> APLAN and B -> APLANB in one EBM form submit ───────────────────────────────────────────────────
 # The EBM form (fid 757) has no APLANB field. This copy of ebm.EBM_FRAME_JS adds a hidden
 # <textarea name="m$APLANB#value"> to the form just before it is submitted. Whether Oscar saves it as an
 # APLANB measurement depends on Oscar reading every m$ field it receives, not only the template's fields:
@@ -104,14 +104,22 @@ _JS_ADD_B = """    if (planB) {
 """
 
 
+# Oscar has taken about 85 s to save this form, more than the EBM script's 60 s; the copy waits a little longer.
+# The save is judged by the database afterwards either way (SAVE_SCRIPT_TIMEOUT_S is Selenium's limit for the
+# whole script: loading the form, the billing history and the save).
+SAVE_WAIT_MS = 90000
+SAVE_SCRIPT_TIMEOUT_S = 150
+
+
 def save_both_js() -> str | None:
-    """ebm.EBM_FRAME_JS that also submits plan B (its 5th argument) as APLANB; None when the EBM script no
-    longer has the lines this hooks into (then nothing is saved)."""
+    """ebm.EBM_FRAME_JS that also submits plan B (its 5th argument) as APLANB and waits SAVE_WAIT_MS for the
+    save; None when the EBM script no longer has the lines this hooks into (then nothing is saved)."""
     js = ebm.EBM_FRAME_JS
     if js.count(_JS_ARGS) != 1 or js.count(_JS_SUBMIT) != 1:
         return None
     js = js.replace(_JS_ARGS, _JS_ARGS + "\nvar planB = arguments[4];")
-    return js.replace(_JS_SUBMIT, _JS_ADD_B % f'"{APLANB_FIELD}"' + _JS_SUBMIT)
+    submit = _JS_SUBMIT.replace("}, 60000);", f"}}, {SAVE_WAIT_MS});")
+    return js.replace(_JS_SUBMIT, _JS_ADD_B % f'"{APLANB_FIELD}"' + submit)
 
 
 def latest_query(demo_no, measurement_type: str) -> str:

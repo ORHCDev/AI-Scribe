@@ -33,7 +33,7 @@ class ComparePlanWindow(tk.Toplevel):
         tk.Button(buttons, text="Save B", width=12, state="normal" if plan_b else "disabled",
                   command=lambda: self._choose("B", self._b)).pack(side="left", padx=6)
         if on_save_both is not None:
-            tk.Button(buttons, text="Test: A → APLAN + B → APLANB",
+            tk.Button(buttons, text="A → APLAN + B → APLANB",
                       state="normal" if plan_a and plan_b else "disabled",
                       command=self._save_both).pack(side="left", padx=6)
         tk.Button(buttons, text="Cancel", width=12, command=self.destroy).pack(side="left", padx=6)
