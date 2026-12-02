@@ -2192,7 +2192,70 @@ def save_compare_choice():
         display_text(plan)
         save_ebm_action_plan()
 
-    ComparePlanWindow(root, plan_a, plan_b, choose, note_a=note_a, note_b=note_b)
+    ComparePlanWindow(root, plan_a, plan_b, choose, note_a=note_a, note_b=note_b, on_save_both=save_compare_both)
+
+
+def save_compare_both(plan_a, plan_b):
+    """Test: A to APLAN and B to APLANB with one EBM form submit (compare_plan.save_both_js). The EBM form
+    has no APLANB field; the database check afterwards says whether Oscar saved the added one."""
+    tag = compare_plan.PREFIX
+
+    def finish(message):
+        print(message.splitlines()[0])
+        display_text(message)
+
+    js = compare_plan.save_both_js()
+    if js is None:
+        messagebox.showwarning(compare_plan.COMPARE_PROMPT, "The EBM form script has changed; this test cannot run.")
+        return
+    checked = _ebm_checks()
+    if checked is None:
+        return
+    demo_no, fid = checked
+    if _ebm_patient["demo_no"] != str(demo_no):
+        # Not generated for the patient now open (or already saved): never save one patient's plan to another
+        messagebox.showwarning(compare_plan.COMPARE_PROMPT, "These plans were not generated for the patient now open "
+                                                            "in Oscar, or they were already saved. Click Generate Note first.")
+        return
+    if not messagebox.askyesno(compare_plan.COMPARE_PROMPT,
+                               "TEST: save plan A to APLAN and plan B to APLANB for the patient open in Oscar, "
+                               "with one EBM form submit.\n\nUse a test patient. Continue?"):
+        return
+    _ebm_patient["demo_no"] = None
+    db = eform_selection_panel.db_conn
+
+    def newest(kind):
+        rows = db.query_database(compare_plan.latest_query(demo_no, kind))
+        return (rows or [None])[0]
+
+    def worker():
+        try:
+            before = {kind: newest(kind) for kind in ("APLAN", compare_plan.APLANB_TYPE)}
+            print(f"{tag} demographic {demo_no}: saving A to APLAN and B to APLANB with the EBM form")
+            driver = oscar.driver
+            url = oscar.new_eform_template.format(fid=fid, demo_no=int(demo_no))
+            driver.switch_to.window(oscar.home_window)
+            driver.set_script_timeout(120)
+            result = driver.execute_async_script(js, url, "save", plan_a, sorted(ebm.CHART_SKIP), plan_b) or {}
+            for error in result.get("errors") or []:
+                print(f"{tag} EBM form script error: {error}")
+            if result.get("missing") or not result.get("saved"):
+                _ebm_patient["demo_no"] = str(demo_no)
+                reason = f"the EBM form has no \"{result['missing']}\"" if result.get("missing") \
+                    else "the EBM form did not finish saving"
+                return root.after(0, finish, f"{ebm.STATUS_PREFIX} Not saved: {reason}.")
+            lines = []
+            for kind, plan in (("APLAN", plan_a), (compare_plan.APLANB_TYPE, plan_b)):
+                ok, note = compare_plan.saved_check(before[kind], newest(kind), plan)
+                lines.append(f"{ebm.STATUS_PREFIX} {kind}: {'saved' if ok else 'NOT saved'} ({note})")
+                print(f"{tag} {kind}: {'saved' if ok else 'not saved'} ({note})")
+            root.after(0, finish, "\n".join(lines) + f"\n\nA (APLAN):\n{plan_a}\n\nB (APLANB):\n{plan_b}")
+        except Exception as e:
+            _ebm_patient["demo_no"] = str(demo_no)
+            root.after(0, finish, f"{ebm.STATUS_PREFIX} Saving failed ({type(e).__name__}): {e}")
+
+    display_text(f"{ebm.STATUS_PREFIX} Saving A to APLAN and B to APLANB (test)...")
+    threading.Thread(target=worker, daemon=True).start()
 
 
 # ── Referral letters -> requisition eForm (fid 716) ──────────────────────────────

@@ -84,3 +84,28 @@ def test_plan_b_section_says_why_there_is_none():
     state = compare_plan.new_state("123")
     state.update(status=compare_plan.FAILED, reason="the chatbot failed")
     assert compare_plan.plan_b_lines(state) == [f"{ebm.STATUS_PREFIX}   No plan B: the chatbot failed"]
+
+
+def test_save_both_script_adds_plan_b_as_aplanb_before_submit():
+    js = compare_plan.save_both_js()
+    assert js is not None
+    assert "var planB = arguments[4];" in js and '"m$APLANB#value"' in js
+    assert js.index("extra.value = planB") < js.index("submit.click()")
+    assert ebm.EBM_FRAME_JS.count("APLANB") == 0  # the EBM prompt's own script is unchanged
+
+
+def test_latest_query_only_for_the_two_plan_types():
+    assert "type = 'APLANB'" in compare_plan.latest_query("12", "APLANB")
+    assert "demographicNo = 12 " in compare_plan.latest_query("12", "APLAN")
+    import pytest
+    with pytest.raises(ValueError):
+        compare_plan.latest_query("12", "BP")
+
+
+def test_saved_check():
+    old = {"id": 1, "dataField": "old plan"}
+    assert compare_plan.saved_check(old, {"id": 2, "dataField": "Add  ezetimibe\n10 mg"}, "Add ezetimibe 10 mg")[0]
+    assert compare_plan.saved_check(None, {"id": 2, "dataField": "Add ezetimibe"}, "Add ezetimibe 10 mg")[0]  # cut at 255
+    assert compare_plan.saved_check(old, old, "Add ezetimibe 10 mg") == (False, "no new measurement in the database")
+    assert compare_plan.saved_check(old, None, "x")[0] is False
+    assert not compare_plan.saved_check(old, {"id": 3, "dataField": "something else"}, "Add ezetimibe")[0]
