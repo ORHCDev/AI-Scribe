@@ -3666,6 +3666,29 @@ chat_workflow_button = tk.Button(
 )
 chat_workflow_button.grid(row=2, column=4, padx=(2, 2), pady=(2, 10), sticky='nsew')
 
+# Quick questions: each one is sent straight to evidence search for the patient open in Oscar
+# (the workflow reads the patient's latest letter), without the workflow classifier.
+# (menu label, question sent)
+CHAT_QUICK_QUESTIONS = [
+    ("Guidelines", "What are the guideline recommendations for this patient?"),
+    ("RCTs", "What are the randomized controlled trials that fit this patient?"),
+    ("Guidelines + RCTs",
+     "What are the guideline recommendations and the randomized controlled trials that fit this patient?"),
+]
+
+chat_quick_button = tk.Menubutton(
+    chatbot_frame, text="Quick questions ▾", relief='raised', height=2, width=16,
+)
+chat_quick_menu = tk.Menu(chat_quick_button, tearoff=0)
+for _label, _question in CHAT_QUICK_QUESTIONS:
+    chat_quick_menu.add_command(
+        label=_label,
+        command=lambda q=_question, l=_label: chatbot_send_message(
+            text=q, workflow="evidence_search", user_label=f"USER [Quick: {l}]"),
+    )
+chat_quick_button.config(menu=chat_quick_menu)
+chat_quick_button.grid(row=2, column=5, padx=(2, 2), pady=(2, 10), sticky='nsew')
+
 chat_user_input.set_cancel_callback(lambda: (
     chatbot_cancel_generation()
     if messagebox.askyesno(
