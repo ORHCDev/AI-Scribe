@@ -715,10 +715,22 @@ _LIBRARY_INSTANCE: RCTLibrary | None = None
 
 
 def get_rct_library(library_dir: str | None = None) -> RCTLibrary:
-    """Returns the shared RCTLibrary instance, creating it on first use."""
+    """Returns the shared RCTLibrary instance, creating it on first use.
+
+    Args:
+        library_dir: Optional directory of study PDFs. When it differs from the
+            directory the shared instance was built for, the instance is rebuilt
+            from the new directory (e.g. when the configured evidence directory
+            changes).
+    """
     global _LIBRARY_INSTANCE
-    if _LIBRARY_INSTANCE is None:
+    requested = os.path.abspath(library_dir) if library_dir else None
+    if _LIBRARY_INSTANCE is None or (
+            requested is not None
+            and requested != os.path.abspath(_LIBRARY_INSTANCE.library_dir)):
         with _LIBRARY_LOCK:
-            if _LIBRARY_INSTANCE is None:
+            if _LIBRARY_INSTANCE is None or (
+                    requested is not None
+                    and requested != os.path.abspath(_LIBRARY_INSTANCE.library_dir)):
                 _LIBRARY_INSTANCE = RCTLibrary(library_dir)
     return _LIBRARY_INSTANCE

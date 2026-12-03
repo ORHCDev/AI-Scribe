@@ -1,5 +1,6 @@
 
 import logging
+import os
 import re
 import time
 import yaml
@@ -422,6 +423,19 @@ class OscarCB:
             return False
 
 
+    def _evidence_dir(self) -> str | None:
+        """The evidence library directory from config.yaml (Evidence.directory).
+
+        Returns None when the section/key is absent so the evidence library
+        falls back to its default folder.
+        """
+        evidence = self.config.get("Evidence") if self.config else None
+        if isinstance(evidence, dict):
+            directory = evidence.get("directory")
+            if isinstance(directory, str) and directory.strip():
+                return os.path.expanduser(directory.strip())
+        return None
+
     def _use_evidence_sidecar(self) -> bool:
         """Whether evidence search uses the curated sidecar only (default on).
 
@@ -453,6 +467,7 @@ class OscarCB:
             curr_demo=self.curr_demo,
             prompts=self.prompts,
             use_evidence_sidecar=self._use_evidence_sidecar(),
+            evidence_dir=self._evidence_dir(),
         )
 
 

@@ -38,3 +38,6 @@ VectorDB:
   dbname : database_name
   user : user
   password : password
+
+Evidence:
+  directory : chatbot/evidence

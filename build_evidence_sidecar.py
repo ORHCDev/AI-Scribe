@@ -28,6 +28,17 @@ try:
 except ImportError:
     PYPDF_AVAILABLE = False
 
+try:
+    import yaml
+    YAML_AVAILABLE = True
+except ImportError:
+    YAML_AVAILABLE = False
+
+
+REPO_ROOT = Path(__file__).resolve().parent
+CLIENT_ROOT = REPO_ROOT / "src" / "FreeScribe.client"
+CONFIG_PATH = CLIENT_ROOT / "configs" / "config.yaml"
+DEFAULT_EVIDENCE_DIR = CLIENT_ROOT / "chatbot" / "evidence"
 
 SIDECAR_FILENAME = "evidence_metadata.json"
 DEFAULT_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
@@ -385,16 +396,52 @@ STUDY_COMPONENTS = (
 GUIDELINE_COMPONENTS = (GUIDELINE_OVERVIEW_COMPONENT,)
 
 
+def _configured_evidence_dir() -> Path | None:
+    """The Evidence.directory from the client config.yaml, if set.
+
+    Relative paths are resolved from the client root, matching how the client
+    resolves the configured evidence directory at runtime. Returns None when
+    the config or key is absent, so the default folder is used.
+    """
+    if not YAML_AVAILABLE:
+        logging.warning(
+            "PyYAML is not installed, so %s was not read; using the default "
+            "evidence folder.", CONFIG_PATH,
+        )
+        return None
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            config = yaml.safe_load(f) or {}
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        logging.warning("Could not read %s: %s", CONFIG_PATH, exc)
+        return None
+
+    evidence = config.get("Evidence") if isinstance(config, dict) else None
+    if not isinstance(evidence, dict):
+        return None
+    directory = evidence.get("directory")
+    if not isinstance(directory, str) or not directory.strip():
+        return None
+    path = Path(os.path.expanduser(directory.strip()))
+    if not path.is_absolute():
+        path = CLIENT_ROOT / path
+    return path
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    repo_root = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(
         description="Generate the evidence_metadata.json sidecar with Claude.",
     )
     parser.add_argument(
         "--evidence-dir",
         type=Path,
-        default=repo_root / "src" / "FreeScribe.client" / "chatbot" / "evidence",
-        help="Folder containing the evidence PDFs.",
+        default=None,
+        help=(
+            "Folder containing the evidence PDFs. Defaults to Evidence.directory "
+            "from configs/config.yaml, or chatbot/evidence when unset."
+        ),
     )
     parser.add_argument(
         "--output",
@@ -1110,7 +1157,9 @@ def main(argv: list[str] | None = None) -> int:
         format="%(levelname)s %(message)s",
     )
 
-    evidence_dir: Path = args.evidence_dir
+    evidence_dir: Path = (
+        args.evidence_dir or _configured_evidence_dir() or DEFAULT_EVIDENCE_DIR
+    )
     output: Path = args.output or (evidence_dir / SIDECAR_FILENAME)
     if not evidence_dir.is_dir():
         logging.error("Evidence folder not found: %s", evidence_dir)

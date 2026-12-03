@@ -19,6 +19,7 @@ class WorkflowContext:
     assumed_patient: bool = False
     assumed_patient_name: str = ""
     use_evidence_sidecar: bool = True
+    evidence_dir: str | None = None
 
 @dataclass
 class WorkflowEntry:

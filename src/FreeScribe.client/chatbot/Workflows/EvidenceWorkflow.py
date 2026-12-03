@@ -14,7 +14,7 @@ import logging
 
 from chatbot.Workflows.Workflow import Workflow, WorkflowContext, WorkflowResult, workflow
 from chatbot.evidence_sidecar import SIDECAR_FILENAME, get_sidecar_library
-from chatbot.rct_library import DEFAULT_LIBRARY_DIR, get_rct_library
+from chatbot.rct_library import get_rct_library
 from utils import evidence_aplan
 
 
@@ -427,12 +427,16 @@ class EvidenceWorkflow(Workflow):
         # Selected patient's latest letter, so recommendations fit this patient.
         patient_context = self._patient_context(context)
 
+        # The evidence folder configured in config.yaml (Evidence.directory),
+        # or None for the default chatbot/evidence folder.
+        evidence_dir = getattr(context, "evidence_dir", None)
+
         # The library every tool searches: the curated sidecar records (the
         # study PDFs are never read) or the parsed PDFs. An empty library
         # short-circuits with guidance.
         curated = bool(getattr(context, "use_evidence_sidecar", True))
         if curated:
-            library = get_sidecar_library()
+            library = get_sidecar_library(evidence_dir)
             if library is None or not library.list_studies():
                 logging.getLogger(__name__).warning(
                     "Evidence sidecar mode is ON but no usable sidecar "
@@ -459,12 +463,12 @@ class EvidenceWorkflow(Workflow):
                   f"record(s), {len(library.chunks)} chunk(s), max "
                   f"{MAX_SIDECAR_SEARCH_ROUNDS} search rounds")
         else:
-            library = get_rct_library()
+            library = get_rct_library(evidence_dir)
             if not library.list_studies():
                 return WorkflowResult(
                     response=(
                         "No study PDFs are indexed yet. Place the RCT / trial / "
-                        f"guideline PDFs in the '{DEFAULT_LIBRARY_DIR}' folder and "
+                        f"guideline PDFs in the '{library.library_dir}' folder and "
                         "ask again; they are indexed automatically."
                     )
                 )

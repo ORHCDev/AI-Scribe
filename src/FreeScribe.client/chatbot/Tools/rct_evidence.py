@@ -17,18 +17,21 @@ instead of the PDFs. Other callers get the default PDF library.
 import logging
 
 from chatbot.Tools.Tool import tool, ToolReturn as tr
-from chatbot.rct_library import DEFAULT_LIBRARY_DIR, get_rct_library
+from chatbot.rct_library import get_rct_library
 
 
 # How much of a hit's text is included with search results; the LLM reads the
 # full chunk with read_rct_passages when it needs more context.
 _SEARCH_SNIPPET_CHARS = 700
 
-_EMPTY_LIBRARY_TEXT = (
-    f"No study PDFs are indexed yet. Place the RCT / trial / guideline PDFs in "
-    f"the '{DEFAULT_LIBRARY_DIR}' folder (next to the other chatbot data "
-    f"folders) and ask again; they are indexed automatically."
-)
+
+def _empty_library_text(library) -> str:
+    """Guidance text naming the folder the (empty) evidence library reads."""
+    return (
+        "No study PDFs are indexed yet. Place the RCT / trial / guideline "
+        f"PDFs in the '{library.library_dir}' folder (next to the other "
+        "chatbot data folders) and ask again; they are indexed automatically."
+    )
 
 
 def _parse_chunk_ids(raw) -> list[int]:
@@ -75,7 +78,7 @@ def list_rct_studies(library=None):
         studies = library.list_studies()
         if not studies:
             return tr(label="Evidence library", send_to_ai=True,
-                      query_results=_EMPTY_LIBRARY_TEXT, save_results="")
+                      query_results=_empty_library_text(library), save_results="")
 
         lines = [f"{len(studies)} stud(ies) in the evidence library:"]
         for study in studies:
@@ -133,7 +136,7 @@ def search_rct_studies(query: str, limit: int = 6, study: str = "",
         library = library or get_rct_library()
         if not library.list_studies():
             return tr(label="Evidence search", send_to_ai=True,
-                      query_results=_EMPTY_LIBRARY_TEXT, save_results="")
+                      query_results=_empty_library_text(library), save_results="")
 
         try:
             limit = max(1, min(int(limit), 12))

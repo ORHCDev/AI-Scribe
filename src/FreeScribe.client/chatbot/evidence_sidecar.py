@@ -252,18 +252,19 @@ def _record_to_study(record: dict, path: str,
     return study
 
 
-def _sidecar_candidates() -> list[str]:
+def _sidecar_candidates(library_dir: str | None = None) -> list[str]:
     """Where the sidecar file may live: the evidence folder, then here."""
+    evidence_dir = library_dir or get_rct_library().library_dir
     return [
-        os.path.join(get_rct_library().library_dir, SIDECAR_FILENAME),
+        os.path.join(evidence_dir, SIDECAR_FILENAME),
         os.path.join(os.path.dirname(os.path.abspath(__file__)),
                      SIDECAR_FILENAME),
     ]
 
 
-def find_sidecar_file() -> str | None:
+def find_sidecar_file(library_dir: str | None = None) -> str | None:
     """The first existing sidecar file path, or None."""
-    return next((p for p in _sidecar_candidates() if os.path.isfile(p)), None)
+    return next((p for p in _sidecar_candidates(library_dir) if os.path.isfile(p)), None)
 
 
 def build_sidecar_library(path: str) -> RCTLibrary:
@@ -310,7 +311,7 @@ _SIDECAR_LOCK = threading.Lock()
 _SIDECAR_CACHE: dict[str, str | float | RCTLibrary | None] = {}
 
 
-def get_sidecar_library() -> RCTLibrary | None:
+def get_sidecar_library(library_dir: str | None = None) -> RCTLibrary | None:
     """Returns the shared sidecar library, or None when there is none.
 
     Reads the file's mtime on every call and rebuilds the library when it
@@ -318,12 +319,16 @@ def get_sidecar_library() -> RCTLibrary | None:
     restarting the app. A missing or unreadable file returns None after a
     warning, so callers can tell the user to add the file or turn the
     setting off.
+
+    Args:
+        library_dir: Optional evidence directory to look in for the sidecar
+            file first (the configured evidence directory).
     """
-    path = find_sidecar_file()
+    path = find_sidecar_file(library_dir)
     if path is None:
         logging.getLogger(__name__).warning(
             "No evidence sidecar file found: looked for '%s' in: %s",
-            SIDECAR_FILENAME, ", ".join(_sidecar_candidates()))
+            SIDECAR_FILENAME, ", ".join(_sidecar_candidates(library_dir)))
         return None
     try:
         mtime = os.path.getmtime(path)
