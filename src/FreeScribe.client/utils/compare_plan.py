@@ -83,6 +83,66 @@ def with_plan_b(box_text: str, lines: list) -> str:
     return "\n\n".join(part for part in (text, "\n".join([PLAN_B_HEADER] + list(lines))) if part)
 
 
+# ── A -> APLAN and B -> APLANB in one EBM form submit ───────────────────────────────────────────────────
+# The EBM form (fid 757) has no APLANB field. This copy of ebm.EBM_FRAME_JS adds a hidden
+# <textarea name="m$APLANB#value"> to the form just before it is submitted. Whether Oscar saves it as an
+# APLANB measurement depends on Oscar reading every m$ field it receives, not only the template's fields:
+# the save checks the database afterwards and says which happened. ebm.EBM_FRAME_JS itself is unchanged.
+APLANB_TYPE = "APLANB"
+APLANB_FIELD = f"m${APLANB_TYPE}#value"
+
+_JS_ARGS = "var url = arguments[0], mode = arguments[1], plan = arguments[2], skip = arguments[3];"
+_JS_SUBMIT = "    submit.click();\n    setTimeout(function () { if (loads < 2) { finish({saved: false}); } }, 60000);"
+_JS_ADD_B = """    if (planB) {
+        var form = submit.form || ap.form || d.forms[0];
+        var extra = d.createElement("textarea");
+        extra.name = %s;
+        extra.style.display = "none";
+        extra.value = planB;
+        form.appendChild(extra);
+    }
+"""
+
+
+# Oscar has taken about 85 s to save this form, more than the EBM script's 60 s; the copy waits a little longer.
+# The save is judged by the database afterwards either way (SAVE_SCRIPT_TIMEOUT_S is Selenium's limit for the
+# whole script: loading the form, the billing history and the save).
+SAVE_WAIT_MS = 90000
+SAVE_SCRIPT_TIMEOUT_S = 150
+
+
+def save_both_js() -> str | None:
+    """ebm.EBM_FRAME_JS that also submits plan B (its 5th argument) as APLANB and waits SAVE_WAIT_MS for the
+    save; None when the EBM script no longer has the lines this hooks into (then nothing is saved)."""
+    js = ebm.EBM_FRAME_JS
+    if js.count(_JS_ARGS) != 1 or js.count(_JS_SUBMIT) != 1:
+        return None
+    js = js.replace(_JS_ARGS, _JS_ARGS + "\nvar planB = arguments[4];")
+    submit = _JS_SUBMIT.replace("}, 60000);", f"}}, {SAVE_WAIT_MS});")
+    return js.replace(_JS_SUBMIT, _JS_ADD_B % f'"{APLANB_FIELD}"' + submit)
+
+
+def latest_query(demo_no, measurement_type: str) -> str:
+    """Newest measurement of this type for the patient (dataField, dateEntered, id)."""
+    if measurement_type not in ("APLAN", APLANB_TYPE):
+        raise ValueError(measurement_type)
+    return (f"SELECT id, dataField, dateEntered FROM measurements WHERE demographicNo = {int(demo_no)} "
+            f"AND type = '{measurement_type}' ORDER BY dateEntered DESC, id DESC LIMIT 1")
+
+
+def saved_check(before: dict | None, after: dict | None, plan: str) -> tuple[bool, str]:
+    """(saved, note) from the newest measurement before and after the submit. Oscar keeps only the start of
+    a value longer than 255 characters, so a saved value that starts the plan counts."""
+    def norm(text):
+        return " ".join(str(text or "").split())
+    if not after or (before and after.get("id") == before.get("id")):
+        return False, "no new measurement in the database"
+    saved, wanted = norm(after.get("dataField")), norm(plan)
+    if saved == wanted or (saved and wanted.startswith(saved)):
+        return True, "saved"
+    return False, "a new measurement was saved but its text does not match the plan"
+
+
 def length_label(plan: str) -> str:
     """How much of APLAN the plan takes, e.g. "212/255 characters"."""
     n = ebm.saved_length(plan or "")

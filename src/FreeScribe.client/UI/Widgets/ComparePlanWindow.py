@@ -12,11 +12,13 @@ from utils import compare_plan
 
 
 class ComparePlanWindow(tk.Toplevel):
-    def __init__(self, parent, plan_a: str, plan_b: str, on_choose, note_a: str = "", note_b: str = ""):
+    def __init__(self, parent, plan_a: str, plan_b: str, on_choose, note_a: str = "", note_b: str = "",
+                 on_save_both=None):
         super().__init__(parent)
         self.title(compare_plan.COMPARE_PROMPT)
         self.transient(parent)
         self.on_choose = on_choose
+        self.on_save_both = on_save_both
 
         tk.Label(self, text="Pick the action plan to save to APLAN. You can edit it first.",
                  font=("Arial", 10, "bold")).grid(row=0, column=0, columnspan=2, padx=10, pady=(10, 4), sticky="w")
@@ -30,6 +32,10 @@ class ComparePlanWindow(tk.Toplevel):
                   command=lambda: self._choose("A", self._a)).pack(side="left", padx=6)
         tk.Button(buttons, text="Save B", width=12, state="normal" if plan_b else "disabled",
                   command=lambda: self._choose("B", self._b)).pack(side="left", padx=6)
+        if on_save_both is not None:
+            tk.Button(buttons, text="A → APLAN + B → APLANB",
+                      state="normal" if plan_a and plan_b else "disabled",
+                      command=self._save_both).pack(side="left", padx=6)
         tk.Button(buttons, text="Cancel", width=12, command=self.destroy).pack(side="left", padx=6)
 
         self.columnconfigure(0, weight=1)
@@ -54,6 +60,14 @@ class ComparePlanWindow(tk.Toplevel):
         text.bind("<<Modified>>", update_length)
         update_length()
         return text
+
+    def _save_both(self):
+        plan_a = self._a.get("1.0", "end").strip()
+        plan_b = self._b.get("1.0", "end").strip()
+        if not plan_a or not plan_b:
+            return
+        self.destroy()
+        self.on_save_both(plan_a, plan_b)
 
     def _choose(self, choice, text):
         plan = text.get("1.0", "end").strip()

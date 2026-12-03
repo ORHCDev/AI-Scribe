@@ -930,3 +930,25 @@ answer_verification_prompt: |
 
   EVIDENCE / CONTEXT USED (may be empty):
   "{context}"
+
+
+# EvidenceRAGWorkflow: search queries written from the question and the patient's latest letter
+evidence_rag_queries: |
+  You write search queries for a library of cardiology guidelines (ACC/AHA, ESC) and randomized
+  controlled trial papers.
+
+  USER QUESTION
+  "{user_input}"
+
+  PATIENT CONTEXT (most recent letter from the selected patient's chart, or "(no patient context)")
+  {patient_context}
+
+  Write 1 to {max_queries} short search queries (5 to 15 words each) that would find the guideline
+  recommendations and trials needed to answer the question for this patient. One clinical topic per query
+  (for example lipid lowering, blood pressure, antithrombotic therapy, diabetes, heart failure, rhythm),
+  in guideline wording, naming the patient's main cardiac condition (e.g. "LDL-C goal chronic coronary
+  disease after myocardial infarction"). Add another condition only when it changes that topic's
+  recommendation (e.g. diabetes for glucose-lowering drugs). Only topics that the question and the
+  patient's problems call for. No patient names or identifiers.
+
+  Respond ONLY with JSON: {{"queries": ["...", "..."]}}

@@ -2192,7 +2192,75 @@ def save_compare_choice():
         display_text(plan)
         save_ebm_action_plan()
 
-    ComparePlanWindow(root, plan_a, plan_b, choose, note_a=note_a, note_b=note_b)
+    ComparePlanWindow(root, plan_a, plan_b, choose, note_a=note_a, note_b=note_b, on_save_both=save_compare_both)
+
+
+def save_compare_both(plan_a, plan_b):
+    """A to APLAN and B to APLANB with one EBM form submit (compare_plan.save_both_js). The EBM form has no
+    APLANB field; the database check afterwards says whether Oscar saved the added one."""
+    tag = compare_plan.PREFIX
+
+    def finish(message):
+        print(message.splitlines()[0])
+        display_text(message)
+
+    js = compare_plan.save_both_js()
+    if js is None:
+        messagebox.showwarning(compare_plan.COMPARE_PROMPT, "The EBM form script has changed; plan B cannot be saved to APLANB.")
+        return
+    checked = _ebm_checks()
+    if checked is None:
+        return
+    demo_no, fid = checked
+    if _ebm_patient["demo_no"] != str(demo_no):
+        # Not generated for the patient now open (or already saved): never save one patient's plan to another
+        # Never save one patient's plans to another
+        messagebox.showwarning(compare_plan.COMPARE_PROMPT, "These plans were not generated for the patient now open "
+                                                            "in Oscar. Click Generate Note for this patient first.")
+        return
+    db = eform_selection_panel.db_conn
+
+    def newest(kind):
+        rows = db.query_database(compare_plan.latest_query(demo_no, kind))
+        return (rows or [None])[0]
+
+    def worker():
+        try:
+            before = {kind: newest(kind) for kind in ("APLAN", compare_plan.APLANB_TYPE)}
+            print(f"{tag} demographic {demo_no}: saving A to APLAN and B to APLANB with the EBM form")
+            driver = oscar.driver
+            url = oscar.new_eform_template.format(fid=fid, demo_no=int(demo_no))
+            driver.switch_to.window(oscar.home_window)
+            driver.set_script_timeout(compare_plan.SAVE_SCRIPT_TIMEOUT_S)
+            started = time.time()
+            try:
+                result = driver.execute_async_script(js, url, "save", plan_a, sorted(ebm.CHART_SKIP), plan_b) or {}
+            except Exception as e:  # e.g. Selenium's script timeout: Oscar may still have saved, so check below
+                result = {"error": f"{type(e).__name__}"}
+            for error in result.get("errors") or []:
+                print(f"{tag} EBM form script error: {error}")
+            # "page reloaded" = Oscar answered the submit within SAVE_WAIT_MS; otherwise the database decides
+            print(f"{tag} form script finished in {time.time() - started:.0f}s: "
+                  f"{'page reloaded after submit' if result.get('saved') else 'page did not reload in time'}")
+            if result.get("missing"):
+                return root.after(0, finish, f"{ebm.STATUS_PREFIX} Not saved: the EBM form has no "
+                                             f"\"{result['missing']}\".")
+            # Judged by the database, not by the form page: a slow Oscar can save after the page stops waiting
+            checks = [(kind, plan, *compare_plan.saved_check(before[kind], newest(kind), plan))
+                      for kind, plan in (("APLAN", plan_a), (compare_plan.APLANB_TYPE, plan_b))]
+            lines = []
+            for kind, plan, ok, note in checks:
+                lines.append(f"{ebm.STATUS_PREFIX} {kind}: {'saved' if ok else 'NOT saved'} ({note})")
+                print(f"{tag} {kind}: {'saved' if ok else 'not saved'} ({note})")
+            if not result.get("saved") and not any(ok for _k, _p, ok, _n in checks):
+                lines.append(f"{ebm.STATUS_PREFIX} Oscar did not answer the save in time "
+                             f"({result.get('error') or 'no reply'}); it may still be saving. Check the chart.")
+            root.after(0, finish, "\n".join(lines) + f"\n\nA (APLAN):\n{plan_a}\n\nB (APLANB):\n{plan_b}")
+        except Exception as e:
+            root.after(0, finish, f"{ebm.STATUS_PREFIX} Saving failed ({type(e).__name__}): {e}")
+
+    display_text(f"{ebm.STATUS_PREFIX} Saving A to APLAN and B to APLANB...")
+    threading.Thread(target=worker, daemon=True).start()
 
 
 # ── Referral letters -> requisition eForm (fid 716) ──────────────────────────────
@@ -3339,7 +3407,7 @@ def chatbot_send_message(text=None, workflow=None, on_result=None, user_label="U
 
             metadata = result.metadata or {}
             summary = metadata.get("evidence_summary")
-            if workflow_type == "evidence_search" and summary:
+            if workflow_type in ("evidence_search", "evidence_rag") and summary:
                 dropdown = EvidenceSummaryDropdown(
                     chat_log_display.scrolled_text,
                     summary,
