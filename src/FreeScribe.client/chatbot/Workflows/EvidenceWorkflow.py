@@ -13,12 +13,16 @@ import json
 import logging
 
 from chatbot.Workflows.Workflow import Workflow, WorkflowContext, WorkflowResult, workflow
+from chatbot.evidence_sidecar import SIDECAR_FILENAME, get_sidecar_library
 from chatbot.rct_library import DEFAULT_LIBRARY_DIR, get_rct_library
 from utils import evidence_aplan
 
 
 # How many rounds of tool calling the agent gets before it must answer.
 MAX_SEARCH_ROUNDS = 4
+
+# Tighter round budget in sidecar mode.
+MAX_SIDECAR_SEARCH_ROUNDS = 2
 
 # Ceiling on the evidence text carried into the final answer prompt.
 MAX_EVIDENCE_CHARS = 24000
@@ -122,6 +126,78 @@ RETRIEVED EVIDENCE
 """
 
 
+DEFAULT_EVIDENCE_SIDECAR_PROMPT = """\
+You are a medical advisor specializing in cardiology, answering a clinician's
+question using ONLY the evidence retrieved from the curated sidecar records
+(summarized guidelines and trials). No study PDFs were read.
+
+RULES
+- Base the answer ONLY on the retrieved evidence below. Do not add external
+  medical knowledge unless you clearly mark it as general knowledge.
+- The records are curated summaries: they may omit details (full
+  populations, caveats) found in the full texts.
+- If the evidence does not answer the question, say so plainly, describe
+  what was searched, and recommend turning off the "Use Evidence Sidecar"
+  setting for full-text evidence search.
+- Cite the supporting guideline or trial for each claim (title or file, and
+  section when helpful).
+- When patient context is provided, tailor the recommendation to that patient
+  (comorbidities, medications, prior events, contraindications) and say how
+  well the trial populations fit. Do not invent patient details that are not
+  in the context.
+
+ANSWER STRUCTURE
+- Direct answer or recommendation first.
+- Key evidence: for each relevant guideline or trial, the design, population,
+  intervention vs comparator, the primary outcome with its effect size
+  (RR/HR/OR, absolute and relative risk change, NNT when available),
+  confidence interval, p-value, and sample size as reported in the evidence.
+- Caveats: population fit, limitations, and what the evidence does not cover.
+- Keep it concise and clinically useful.
+
+USER QUESTION
+"{user_input}"
+
+PATIENT CONTEXT (most recent letter from the selected patient's chart, or
+"(no patient context)" when no patient is selected)
+{patient_context}
+
+RETRIEVED EVIDENCE
+{context}
+"""
+
+
+def _clean(value) -> str:
+    """Collapses a scalar to a single-line string ('' for None)."""
+    return " ".join(str(value).split()).strip() if value is not None else ""
+
+
+def _format_study(study) -> str:
+    """One study's inventory line for the PDF search prompt."""
+    title = _clean(study.display_name) or study.filename
+    bits = [f"- {title} (file: {study.filename})"]
+
+    kind = _clean(study.study_design)
+    if kind:
+        bits.append(kind)
+    if study.year:
+        bits.append(str(study.year))
+    journal = _clean(study.journal)
+    if journal:
+        bits.append(journal)
+    if study.sample_size:
+        bits.append(f"n={study.sample_size}")
+    population = _clean(study.population_summary)
+    if population:
+        bits.append(f"population: {population}")
+
+    tags = list(study.tags)
+    if tags:
+        bits.append(", ".join(tags[:8]))
+
+    return " | ".join(bits)
+
+
 @workflow(
     name="evidence_search",
     description=(
@@ -174,23 +250,22 @@ class EvidenceWorkflow(Workflow):
         """The registry tools in the evidence category (the RCT library tools)."""
         return [t for t in context.tools.list() if t.category == "evidence"]
 
-    def _studies_summary(self) -> str:
-        library = get_rct_library()
+    def _studies_summary(self, library, curated: bool = False) -> str:
+        """One line per study for the search prompt's inventory.
+
+        In sidecar mode the inventory lists the curated records, with a note
+        that they are summarized records rather than full-text PDFs.
+        """
         studies = library.list_studies()
         if not studies:
             return "(no studies indexed)"
-        lines = []
-        for study in studies:
-            bits = [f"- {study.display_name} (file: {study.filename})"]
-            if study.year:
-                bits.append(str(study.year))
-            if study.study_design:
-                bits.append(study.study_design)
-            if study.sample_size:
-                bits.append(f"n={study.sample_size}")
-            if study.tags:
-                bits.append(", ".join(study.tags[:6]))
-            lines.append(" | ".join(bits))
+        lines = [_format_study(study) for study in studies]
+        if curated:
+            lines.insert(
+                0,
+                f"(curated summary records from {SIDECAR_FILENAME}; passages "
+                "are their summary / key findings / recommendation fields, "
+                "not full-text PDFs)")
         return "\n".join(lines)
 
     def _patient_context(self, context: WorkflowContext) -> str:
@@ -257,11 +332,15 @@ class EvidenceWorkflow(Workflow):
             return None
         return [c for c in parsed if isinstance(c, dict)]
 
-    def _execute_call(self, call: dict, context: WorkflowContext) -> tuple[str, list]:
+    def _execute_call(self, call: dict, context: WorkflowContext, library=None) -> tuple[str, list]:
         """Runs one tool call, returning (result text, sources).
 
         Errors are returned as text so the agent can correct itself on the
         next round instead of the workflow failing.
+
+        The active evidence library (parsed PDFs, or the curated sidecar
+        records in sidecar mode) is injected into tools that accept one, so
+        both modes run the same tools over their own data source.
         """
         name = call.get("tool_name")
         args = call.get("args") or {}
@@ -278,6 +357,21 @@ class EvidenceWorkflow(Workflow):
                 args["vec_search"] = context.vec_search
             if "oscar" in sig:
                 args["oscar"] = context.oscar
+            if "library" in sig:
+                if library is not None:
+                    args["library"] = library
+            elif (library is not None
+                  and getattr(library, "source", "") == "sidecar"):
+                logging.getLogger(__name__).warning(
+                    "Evidence tool %s does not accept a library argument, so "
+                    "it ran over the default PDF library even though sidecar "
+                    "mode is on", name)
+            library_source = (getattr(library, "source", "pdf")
+                              if library is not None else "pdf")
+            logging.getLogger(__name__).info(
+                "Evidence tool %s(%s) running over the %s library",
+                name, call.get("args") or {}, library_source)
+            print(f"[Evidence] {name} -> {library_source} library")
             res = context.tools.execute_tool(name, **args)
             sources = res.sources or []
             return f"{res.label}\n{res.query_results}", sources
@@ -312,31 +406,72 @@ class EvidenceWorkflow(Workflow):
         --------
         1. Resolve ambiguous input using recent conversation history.
         2. Pull the selected patient's latest 0letter, when a patient is selected.
-        3. Show the agent the study inventory, patient context and evidence tools.
-        4. Loop: the LLM picks tool calls (search / read / section), the
-           calls run, and their results are fed back for the next round.
-        5. Once the LLM stops requesting tools, answer the question from the
-           accumulated evidence with the evidence followup prompt.
+        3. Pick the library: the curated sidecar records when the setting is
+           on (guidance when there is no usable sidecar file), the parsed
+           PDFs otherwise (guidance when none are indexed).
+        4. Show the agent the study inventory, patient context and evidence
+           tools.
+        5. Loop: the LLM picks tool calls (search / read / section), the
+           calls run against the selected library, and their results are fed
+           back for the next round (up to MAX_SEARCH_ROUNDS rounds, or
+           MAX_SIDECAR_SEARCH_ROUNDS in sidecar mode).
+        6. Once the LLM stops requesting tools, answer the question from the
+           accumulated evidence with the evidence followup prompt (its
+           sidecar variant in sidecar mode).
         """
         if not user_input.strip():
             return WorkflowResult(response="")
 
         resolved_input = self._resolve_query(user_input, context)
 
-        # Index the library now (first call parses the PDFs; later ones hit
-        # the in-memory index). An empty library short-circuits with guidance.
-        library = get_rct_library()
-        if not library.list_studies():
-            return WorkflowResult(
-                response=(
-                    "No study PDFs are indexed yet. Place the RCT / trial / "
-                    f"guideline PDFs in the '{DEFAULT_LIBRARY_DIR}' folder and "
-                    "ask again; they are indexed automatically."
-                )
-            )
-
         # Selected patient's latest letter, so recommendations fit this patient.
         patient_context = self._patient_context(context)
+
+        # The library every tool searches: the curated sidecar records (the
+        # study PDFs are never read) or the parsed PDFs. An empty library
+        # short-circuits with guidance.
+        curated = bool(getattr(context, "use_evidence_sidecar", True))
+        if curated:
+            library = get_sidecar_library()
+            if library is None or not library.list_studies():
+                logging.getLogger(__name__).warning(
+                    "Evidence sidecar mode is ON but no usable sidecar "
+                    "library was found, so no evidence search ran")
+                print(f"[Evidence] sidecar mode is ON but no usable "
+                      f"'{SIDECAR_FILENAME}' was found — no search ran "
+                      "(see chatbot.log for the paths searched)")
+                return WorkflowResult(
+                    response=(
+                        "Sidecar-only evidence search is enabled, but no "
+                        f"usable '{SIDECAR_FILENAME}' file was found in the "
+                        "evidence library. Add sidecar records, or turn off "
+                        "'Use Evidence Sidecar' in Settings to search the "
+                        "full study PDFs."
+                    ),
+                    metadata={"evidence_mode": "sidecar",
+                              "sidecar_only": True},
+                )
+            logging.getLogger(__name__).info(
+                "Evidence search using the SIDECAR library: %d record(s), "
+                "%d chunk(s), max %d search round(s)", len(library.studies),
+                len(library.chunks), MAX_SIDECAR_SEARCH_ROUNDS)
+            print(f"[Evidence] using SIDECAR library: {len(library.studies)} "
+                  f"record(s), {len(library.chunks)} chunk(s), max "
+                  f"{MAX_SIDECAR_SEARCH_ROUNDS} search rounds")
+        else:
+            library = get_rct_library()
+            if not library.list_studies():
+                return WorkflowResult(
+                    response=(
+                        "No study PDFs are indexed yet. Place the RCT / trial / "
+                        f"guideline PDFs in the '{DEFAULT_LIBRARY_DIR}' folder and "
+                        "ask again; they are indexed automatically."
+                    )
+                )
+            logging.getLogger(__name__).info(
+                "Evidence search using the PDF library (Use Evidence "
+                "Sidecar is off)")
+            print("[Evidence] using PDF library (Use Evidence Sidecar is off)")
 
         # ---------------- Agentic search loop ---------------- #
         evidence_tools = self._evidence_tools(context)
@@ -344,15 +479,20 @@ class EvidenceWorkflow(Workflow):
         for t in evidence_tools:
             tool_str += f"Tool: {t.name}\nDescription: {t.description}\nParameters: {t.parameters}\n\n"
 
+        # The inventory is the same every round, so build it once.
+        studies_summary = self._studies_summary(library, curated)
+        max_rounds = MAX_SIDECAR_SEARCH_ROUNDS if curated else MAX_SEARCH_ROUNDS
+        max_evidence_chars = MAX_EVIDENCE_CHARS
+
         evidence_text = ""
         sources: list = []
         tools_tried: list[str] = []
         called: set[str] = set()
 
-        for round_no in range(1, MAX_SEARCH_ROUNDS + 1):
+        for round_no in range(1, max_rounds + 1):
             search_prompt = (context.prompts.get("evidence_search_prompt")
                              or DEFAULT_EVIDENCE_SEARCH_PROMPT).format(
-                studies=self._studies_summary(),
+                studies=studies_summary,
                 tools=tool_str,
                 history="\n".join(tools_tried) or "None",
                 user_input=resolved_input,
@@ -380,7 +520,8 @@ class EvidenceWorkflow(Workflow):
                     continue
                 called.add(key)
                 name = call.get("tool_name")
-                result_text, call_sources = self._execute_call(call, context)
+                result_text, call_sources = self._execute_call(
+                    call, context, library)
                 evidence_text += f"Tool: {name}\n{result_text}\n\n"
                 sources.extend(call_sources)
                 tools_tried.append(f"{name}({call.get('args') or {}})")
@@ -388,9 +529,9 @@ class EvidenceWorkflow(Workflow):
         if not evidence_text:
             evidence_text = "No tools were called."
 
-        if len(evidence_text) > MAX_EVIDENCE_CHARS:
+        if len(evidence_text) > max_evidence_chars:
             evidence_text = (
-                "[earlier evidence truncated]\n" + evidence_text[-MAX_EVIDENCE_CHARS:])
+                "[earlier evidence truncated]\n" + evidence_text[-max_evidence_chars:])
 
         # ---------------- Final answer ---------------- #
         if context.conversation_history and context.memory_needed:
@@ -399,13 +540,23 @@ class EvidenceWorkflow(Workflow):
         else:
             convo_history = resolved_input
 
-        followup_prompt = (context.prompts.get("evidence_followup")
-                           or DEFAULT_EVIDENCE_FOLLOWUP).format(
-            user_input=convo_history,
-            patient_context=patient_context or "(no patient context)",
-            context=evidence_text,
-        )
-        logging.getLogger(__name__).info("Evidence followup prompt length: %d", len(followup_prompt))
+        if curated:
+            followup_prompt = (context.prompts.get("evidence_sidecar_prompt")
+                               or DEFAULT_EVIDENCE_SIDECAR_PROMPT).format(
+                user_input=convo_history,
+                patient_context=patient_context or "(no patient context)",
+                context=evidence_text,
+            )
+        else:
+            followup_prompt = (context.prompts.get("evidence_followup")
+                               or DEFAULT_EVIDENCE_FOLLOWUP).format(
+                user_input=convo_history,
+                patient_context=patient_context or "(no patient context)",
+                context=evidence_text,
+            )
+        logging.getLogger(__name__).info(
+            "Evidence followup prompt length: %d (mode: %s)", len(followup_prompt),
+            "sidecar" if curated else "pdf")
         resp = context.ai_conn.send_message(followup_prompt)
 
         metadata_context = evidence_text[:8000]
@@ -414,7 +565,13 @@ class EvidenceWorkflow(Workflow):
                                 f"EVIDENCE:\n{evidence_text[:6000]}")
 
         summary = self._summary(resp, context)
-        metadata = {"tools_tried": tools_tried, "context": metadata_context}
+        metadata = {
+            "tools_tried": tools_tried,
+            "context": metadata_context,
+            "evidence_mode": "sidecar" if curated else "pdf",
+        }
+        if curated:
+            metadata["sidecar_only"] = True
         if summary:
             metadata["evidence_summary"] = summary
             metadata["evidence_demo_no"] = str(context.curr_demo or "").strip() or None

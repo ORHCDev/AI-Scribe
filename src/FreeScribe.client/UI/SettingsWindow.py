@@ -96,6 +96,7 @@ class SettingsWindow():
         self.general_settings = [
             "Show Welcome Message",
             "Use Database Patient Lookup",
+            "Use Evidence Sidecar",
             "Show Scrub PHI",
             SettingsKeys.USE_NEW_UI.value
         ]
@@ -198,6 +199,7 @@ class SettingsWindow():
             "Use Docker Status Bar": False,
             "Preset": "Custom",
             "Show Welcome Message": True,
+            "Use Evidence Sidecar": True,
             "Enable Scribe Template": False,
             "Use Pre-Processing": True,
             "Use Post-Processing": False, # Disabled for now causes unexcepted behaviour

@@ -12,6 +12,11 @@ Sidecar ``<pdf name>.json`` files (as produced alongside the PDFs in the
 evidence folder) supply richer metadata (title, journal, sample size, tags)
 when present; everything is best-effort extracted from the paper text
 otherwise.
+
+``bm25_rank_texts`` ranks any list of texts with the same Okapi BM25
+tokenizer and parameters used for the chunks, so other callers (e.g. tests
+or ad-hoc document sets) match queries the same way the full-text search
+does.
 """
 
 import hashlib
@@ -101,6 +106,62 @@ _SECTION_WEIGHTS = {
 }
 
 
+def _tokenize(text: str) -> list[str]:
+    """Lowercases and splits text into non-stopword tokens for BM25."""
+    return [t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS]
+
+
+def _okapi_bm25(query_tokens: list[str],
+                postings: dict[str, list[tuple[int, int]]],
+                doc_lengths: list[int]) -> dict[int, float]:
+    """Okapi BM25 scores for every document sharing a term with the query.
+
+    Shared by the RCT chunk index and ``bm25_rank_texts`` so ad-hoc document
+    sets rank exactly like library chunks.
+    """
+    n_docs = len(doc_lengths)
+    if not n_docs:
+        return {}
+    avgdl = sum(doc_lengths) / n_docs or 1.0
+    scores: dict[int, float] = {}
+    for term in set(query_tokens):
+        term_postings = postings.get(term)
+        if not term_postings:
+            continue
+        idf = math.log(1 + (n_docs - len(term_postings) + 0.5) / (len(term_postings) + 0.5))
+        for idx, freq in term_postings:
+            dl = doc_lengths[idx] or 1
+            denom = freq + BM25_K1 * (1 - BM25_B + BM25_B * dl / avgdl)
+            scores[idx] = scores.get(idx, 0.0) + idf * freq * (BM25_K1 + 1) / denom
+    return scores
+
+
+def bm25_rank_texts(texts: list[str], query: str) -> list[tuple[int, float]]:
+    """Okapi BM25 ranking of arbitrary text documents against a query.
+
+    Uses the same tokenizer, stopwords and BM25 parameters as the library's
+    full-text chunk search, so ad-hoc text sets rank the same way the PDF
+    search tools do.
+
+    Args:
+        texts: The documents to rank.
+        query: Free-text keyword query.
+
+    Returns:
+        List of ``(document index, score)`` sorted by descending relevance;
+        documents sharing no query term are excluded.
+    """
+    postings: dict[str, list[tuple[int, int]]] = {}
+    doc_lengths: list[int] = []
+    for idx, text in enumerate(texts):
+        tokens = _tokenize(text)
+        doc_lengths.append(len(tokens))
+        for term, freq in Counter(tokens).items():
+            postings.setdefault(term, []).append((idx, freq))
+    scores = _okapi_bm25(_tokenize(query), postings, doc_lengths)
+    return sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
 @dataclass
 class RCTChunk:
     """A searchable text chunk from one study.
@@ -150,11 +211,16 @@ class RCTLibrary:
             ``<name>.json`` sidecar metadata files).
         ocr_fallback: If True, PDFs without a usable text layer are OCR'd
             (slow, but cached afterwards). If False they are skipped.
+        source: Short label for where this library's content came from
+            ("pdf" or "sidecar"), so logs can say which data source an
+            evidence search actually used.
     """
 
-    def __init__(self, library_dir: str | None = None, ocr_fallback: bool = True):
+    def __init__(self, library_dir: str | None = None, ocr_fallback: bool = True,
+                 source: str = "pdf"):
         self.library_dir = library_dir or DEFAULT_LIBRARY_DIR
         self.ocr_fallback = ocr_fallback
+        self.source = source
         self.studies: list[RCTStudy] = []
         self._chunks: list[RCTChunk] = []
         # BM25 postings: term -> list of (chunk index, term frequency).
@@ -499,31 +565,14 @@ class RCTLibrary:
         self._postings = {}
         self._chunk_lengths = []
         for idx, chunk in enumerate(self._chunks):
-            tokens = self._tokenize(chunk.text)
+            tokens = _tokenize(chunk.text)
             self._chunk_lengths.append(len(tokens))
             for term, freq in Counter(tokens).items():
                 self._postings.setdefault(term, []).append((idx, freq))
 
-    @staticmethod
-    def _tokenize(text: str) -> list[str]:
-        return [t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS]
-
     def _bm25_scores(self, query_tokens: list[str]) -> dict[int, float]:
         """Scores every chunk containing at least one query term (Okapi BM25)."""
-        n_chunks = len(self._chunks)
-        if not n_chunks:
-            return {}
-        avgdl = sum(self._chunk_lengths) / n_chunks or 1.0
-        scores: dict[int, float] = {}
-        for term in set(query_tokens):
-            postings = self._postings.get(term)
-            if not postings:
-                continue
-            idf = math.log(1 + (n_chunks - len(postings) + 0.5) / (len(postings) + 0.5))
-            for idx, freq in postings:
-                dl = self._chunk_lengths[idx] or 1
-                denom = freq + BM25_K1 * (1 - BM25_B + BM25_B * dl / avgdl)
-                scores[idx] = scores.get(idx, 0.0) + idf * freq * (BM25_K1 + 1) / denom
+        scores = _okapi_bm25(query_tokens, self._postings, self._chunk_lengths)
         for idx, score in scores.items():
             scores[idx] = score * _SECTION_WEIGHTS.get(
                 self._chunks[idx].section, 1.0)
@@ -597,7 +646,7 @@ class RCTLibrary:
                 raise ValueError(f"No study matching '{study}'")
             restrict = {matched.filename}
 
-        tokens = self._tokenize(query)
+        tokens = _tokenize(query)
         # Also boost study tags that match the query terms.
         scores = self._bm25_scores(tokens)
         if restrict is not None:

@@ -18,6 +18,7 @@ class WorkflowContext:
     verification_feedback: str = ""
     assumed_patient: bool = False
     assumed_patient_name: str = ""
+    use_evidence_sidecar: bool = True
 
 @dataclass
 class WorkflowEntry:

@@ -6,6 +6,12 @@ library of randomized controlled trial (RCT) study PDFs
 The tools form an agentic search toolkit: the LLM lists the available studies,
 keyword-searches their content, then reads back the full passages or whole
 sections of the studies it found, iterating until it can answer.
+
+Every tool takes an optional ``library`` argument (not advertised to the LLM)
+selecting the library to search: the evidence workflow injects the curated
+sidecar library (``chatbot.evidence_sidecar``) when the "Use Evidence
+Sidecar" setting is on, so the same tools run over the curated records
+instead of the PDFs. Other callers get the default PDF library.
 """
 
 import logging
@@ -60,12 +66,12 @@ def _parse_chunk_ids(raw) -> list[int]:
     context="Here are the studies available in the evidence library:",
     parameters={},
 )
-def list_rct_studies():
+def list_rct_studies(library=None):
     """
     Lists the studies (PDFs) in the local evidence library.
     """
     try:
-        library = get_rct_library()
+        library = library or get_rct_library()
         studies = library.list_studies()
         if not studies:
             return tr(label="Evidence library", send_to_ai=True,
@@ -118,12 +124,13 @@ def list_rct_studies():
         "study": "Optional study name (filename or title) to restrict the search to one study",
     },
 )
-def search_rct_studies(query: str, limit: int = 6, study: str = ""):
+def search_rct_studies(query: str, limit: int = 6, study: str = "",
+                       library=None):
     """
     BM25 keyword search over the chunks of every indexed study PDF.
     """
     try:
-        library = get_rct_library()
+        library = library or get_rct_library()
         if not library.list_studies():
             return tr(label="Evidence search", send_to_ai=True,
                       query_results=_EMPTY_LIBRARY_TEXT, save_results="")
@@ -184,12 +191,12 @@ def search_rct_studies(query: str, limit: int = 6, study: str = ""):
         "chunk_ids": "The chunk_id values returned by search_rct_studies, as a list or comma-separated string (e.g. [3, 7] or '3,7')",
     },
 )
-def read_rct_passages(chunk_ids):
+def read_rct_passages(chunk_ids, library=None):
     """
     Returns the full chunks for the given search-result chunk ids.
     """
     try:
-        library = get_rct_library()
+        library = library or get_rct_library()
         ids = _parse_chunk_ids(chunk_ids)
         if not ids:
             return tr(label="Read evidence passages", send_to_ai=True,
@@ -239,12 +246,12 @@ def read_rct_passages(chunk_ids):
         "section": "Section to read: abstract, introduction, methods, results, discussion, conclusions, or references",
     },
 )
-def get_rct_study_section(study: str, section: str):
+def get_rct_study_section(study: str, section: str, library=None):
     """
     Returns one canonical section's text for a study.
     """
     try:
-        library = get_rct_library()
+        library = library or get_rct_library()
         text = library.get_section(study or "", section or "")
         text = f"Study: {study} | Section: {section}\n\n{text}"
         matched = library.match_study(study or "")

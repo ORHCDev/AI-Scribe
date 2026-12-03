@@ -16,6 +16,7 @@ from chatbot.RAG.VectorSearch import VectorSearch, VectorDB
 from chatbot.utils.dailylogger import setup_daily_logger
 from chatbot.Workflows.Workflow import WorkflowRegistry, WorkflowContext, WorkflowResult
 from chatbot.ChatSession import ChatSession
+from utils.file_utils import get_resource_path
 import chatbot.Workflows
 
 setup_daily_logger(r".\chatbot\logs", 'chatbot.log')
@@ -421,6 +422,26 @@ class OscarCB:
             return False
 
 
+    def _use_evidence_sidecar(self) -> bool:
+        """Whether evidence search uses the curated sidecar only (default on).
+
+        Read on every context build so changing the setting takes effect on
+        the next chat without restarting the app.
+        """
+        try:
+            with open(get_resource_path("settings.txt"), "r",
+                      encoding="utf-8") as f:
+                settings = json.load(f)
+            value = (settings.get("editable_settings") or {}).get(
+                "Use Evidence Sidecar")
+        except Exception:
+            return True
+        if value is None:
+            return True
+        if isinstance(value, str):
+            return value.strip().lower() not in ("", "0", "false", "no", "off")
+        return bool(value)
+
     def _build_context(self) -> WorkflowContext:
         return WorkflowContext(
             ai_conn=self.ai_conn,
@@ -431,6 +452,7 @@ class OscarCB:
             conversation_history=self.conversation_history,
             curr_demo=self.curr_demo,
             prompts=self.prompts,
+            use_evidence_sidecar=self._use_evidence_sidecar(),
         )
 
 

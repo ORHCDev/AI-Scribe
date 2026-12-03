@@ -618,7 +618,9 @@ class SettingsWindowUI:
         load_preset_btn = ttk.Button(frame, text="Load", width=5, 
                                     command=lambda: self.settings.load_settings_preset(self.llm_preset_dropdown.get(), self))
         load_preset_btn.grid(row=row, column=2, padx=0, pady=5, sticky="w")
-        
+
+        row += 1
+
         # Add a note at the bottom of the general settings frame
         note_text = (
             "Note: 'Show Scrub PHI' will only work for local LLM and private network.\n"
