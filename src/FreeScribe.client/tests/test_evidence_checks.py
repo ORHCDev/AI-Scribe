@@ -25,16 +25,12 @@ PASSAGES = {
 def answer_json(**overrides):
     data = {
         "direct_answer": "", "direct_answer_cites": [],
-        "suggestions": [{"action": "Continue GDMT", "addresses": "LVEF improved from 30% to 55%", "cites": [1]},
+        "suggestions": [{"action": "Continue GDMT", "addresses": "LVEF improved from 30% to 55%",
+                         "reason": "HFimpEF: GDMT continued to prevent relapse", "verify": "", "cites": [1]},
                         {"action": "Reduce spironolactone to 12.5 mg", "addresses": "Spironolactone 50 mg", "cites": [1]},
                         {"action": "Review ivabradine", "addresses": "Ivabradine 5 mg daily", "cites": [3]}],
-        "to_verify": [{"text": "Ivabradine needs sinus rhythm and LVEF 35% or less", "cites": [3]}],
         "missing_data": ["Resting heart rate"],
-        "in_line": "Apixaban 5 mg twice daily continued",
-        "coverage": [{"item": "Ivabradine 5 mg daily", "status": "change", "suggestions": [3]},
-                     {"item": "Spironolactone 50 mg daily", "status": "change", "suggestions": [2]}],
-        "key_evidence": [{"text": "Anticoagulation when annual stroke risk is 2% or greater", "cites": [2]}],
-        "caveats": ["Trial populations had LVEF 40% or less"],
+        "in_line": "Apixaban 5 mg twice daily continued"
     }
     data.update(overrides)
     return json.dumps(data)
@@ -84,96 +80,89 @@ def test_check_answer_drops_what_its_sources_do_not_back():
     answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
     # kept: cites the eligible [1], numbers in the letter
     assert [s["action"] for s in answer["suggestions"]] == ["Continue GDMT"]
-    # 12.5 mg is in no source; [3] is not an eligible recommendation
-    assert any("12.5" in r for r in removed) and any("conditions the patient meets" in r for r in removed)
-    assert len(answer["to_verify"]) == 1 and len(answer["key_evidence"]) == 1
-    # coverage that pointed only to removed suggestions no longer says "change"
-    assert all(c["status"] != "change" for c in answer["coverage"])
+    # 12.5 mg is in no source; [3] is neither eligible nor a recommendation with unconfirmed conditions
+    assert any("12.5" in r for r in removed) and any("may meet" in r for r in removed)
+
+
+def test_unconfirmed_recommendation_becomes_a_suggestion_with_what_to_verify():
+    answer = checks.parse_answer(answer_json())
+    answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER,
+                                          unconfirmed={3: ["sinus rhythm", "resting heart rate 70 bpm or more"]})
+    ivabradine = [s for s in answer["suggestions"] if s["action"] == "Review ivabradine"][0]
+    # added by code, so a suggestion from an unconfirmed recommendation never reads as confirmed
+    assert ivabradine["verify"] == "Confirm in the chart: sinus rhythm; resting heart rate 70 bpm or more"
+    gdmt = answer["suggestions"][0]
+    assert gdmt["verify"] == ""
+
+
+def test_numbers_in_the_reason_are_checked_too():
+    answer = checks.parse_answer(answer_json(suggestions=[
+        {"action": "Continue GDMT", "addresses": "LVEF", "reason": "cuts relapse by 44%", "cites": [1]}]))
+    answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
+    assert answer["suggestions"] == [] and any("44" in r for r in removed)
 
 
 def test_citation_to_a_missing_passage_is_dropped():
-    answer = checks.parse_answer(answer_json(key_evidence=[{"text": "Something", "cites": [9]}]))
+    answer = checks.parse_answer(answer_json(suggestions=[
+        {"action": "Continue GDMT", "addresses": "LVEF", "reason": "trial support", "cites": [1, 9]}]))
     answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
-    assert answer["key_evidence"] == [] and any("does not exist" in r for r in removed)
+    assert answer["suggestions"] == [] and any("does not exist" in r for r in removed)
 
 
 def test_uncited_free_text_numbers_must_be_somewhere_in_the_evidence():
-    answer = checks.parse_answer(answer_json(caveats=["Trials enrolled 12345 patients"], missing_data=["Potassium"]))
+    answer = checks.parse_answer(answer_json(missing_data=["Potassium", "LDL above 12345"]))
     answer, _ = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
-    assert answer["caveats"] == [] and answer["missing_data"] == ["Potassium"]
+    assert answer["missing_data"] == ["Potassium"]
 
 
 def test_verification_keeps_only_supported_and_fitting_statements():
     answer = checks.parse_answer(answer_json())
     answer, _ = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
-    reply = json.dumps({"results": [{"id": "S1", "supported": True, "fits_patient": True},
-                                    {"id": "V1", "supported": False, "fits_patient": True, "reason": "added"}]})
+    assert "Reason: HFimpEF" in checks.statements_to_verify(answer)[0]["text"]
+    answer["suggestions"].append({**answer["suggestions"][0], "id": 9, "action": "Something else"})
+    reply = json.dumps({"results": [{"id": "S1", "supported": True, "fits_patient": True}]})
     answer, removed = checks.apply_verification(answer, reply)
-    assert len(answer["suggestions"]) == 1 and answer["to_verify"] == []
-    assert answer["key_evidence"] == []  # K1 not mentioned in the reply: not verified
-    assert len(removed) == 2
+    assert [s["action"] for s in answer["suggestions"]] == ["Continue GDMT"]  # S9 not in the reply: not verified
+    assert len(removed) == 1
 
 
 def test_failed_verification_keeps_nothing():
     answer = checks.parse_answer(answer_json())
     answer, _ = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
     answer, removed = checks.apply_verification(answer, None)
-    assert answer["suggestions"] == [] and answer["to_verify"] == [] and answer["key_evidence"] == []
+    assert answer["suggestions"] == []
 
 
-def test_render_lists_sources_from_the_passages_and_every_checklist_item():
+def test_render_puts_reason_and_verify_under_each_suggestion_and_sources_in_the_list():
     answer = checks.parse_answer(answer_json())
-    answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
-    answer["coverage"].append({"item": "LVEF improved from 30% to 55%", "status": "change", "suggestions": [1],
-                               "note": ""})
-    checklist = [{"type": "result", "text": "LVEF improved from 30% to 55%"},
-                 {"type": "symptom", "text": "dizzy on standing"}]
-    md = checks.render(answer, PASSAGES, checklist, len(removed))
-    assert "1. Continue GDMT" in md
-    assert "[1] 2022 AHA/ACC/HFSA Heart Failure Guideline (2022), p.e895, COR 1, LOE B-R" in md
-    assert "dizzy on standing (symptom): not addressed" in md
-    assert "LVEF improved from 30% to 55% (result): change suggested #1" in md
-    assert f"{len(removed)} statement(s) left out" in md
+    answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER,
+                                          unconfirmed={3: ["sinus rhythm"]})
+    md, sources = checks.render(answer, PASSAGES)
+    assert ("1. Continue GDMT [1]\n   Why: HFimpEF: GDMT continued to prevent relapse\n"
+            "2. Review ivabradine [2]\n   To verify: Confirm in the chart: sinus rhythm") in md
+    # sources are not written in the answer; they go to the collapsible list, renumbered in order of use
+    assert "Sources" not in md and "Letter items" not in md and "To verify\n" not in md
+    assert [s["id"] for s in sources] == ["[1] 2022 AHA/ACC/HFSA Heart Failure Guideline (2022)",
+                                          "[2] 2022 AHA/ACC/HFSA Heart Failure Guideline (2022)"]
+    assert "Key evidence" not in md and "Caveats" not in md
+    assert sources[0]["data_type"] == "p.e895, COR 1, LOE B-R" and sources[0]["source_type"] == "guideline"
+    assert "left out" not in md  # what was removed is only in the console
     assert "12.5" not in md
 
 
 def test_no_suggestion_says_so():
-    answer = checks.parse_answer(answer_json(suggestions=[], coverage=[]))
-    md = checks.render(answer, PASSAGES, [], 0)
+    answer = checks.parse_answer(answer_json(suggestions=[]))
+    md, _ = checks.render(answer, PASSAGES)
     assert "No change could be recommended" in md
-
-
-def test_coverage_points_to_the_number_shown_after_removals():
-    answer = checks.parse_answer(answer_json(
-        suggestions=[{"action": "Take 999 mg", "addresses": "x", "cites": [1]},
-                     {"action": "Continue GDMT", "addresses": "LVEF improved from 30% to 55%", "cites": [1]}],
-        coverage=[{"item": "LVEF improved from 30% to 55%", "status": "change", "suggestions": [2]}]))
-    answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
-    md = checks.render(answer, PASSAGES, [{"type": "result", "text": "LVEF improved from 30% to 55%"}], len(removed))
-    assert "1. Continue GDMT" in md and "change suggested #1" in md
 
 
 def test_reply_cut_off_by_the_length_limit_keeps_its_complete_part():
     cut = ('{"suggestions": [{"action": "Continue GDMT", "addresses": "LVEF improved", "cites": [1]}], '
-           '"coverage": {"C1": "change 1", "C2": "no_change"}, "key_evidence": [{"text": "Recommendation (COR')
+           '"in_line": "Apixaban continued", "missing_data": ["LDL-C"], "extra": [{"text": "Recommendation (COR')
     answer = checks.parse_answer(cut)
     assert answer is not None and answer["suggestions"][0]["action"] == "Continue GDMT"
-    assert answer["key_evidence"] == []
+    assert answer["missing_data"] == ["LDL-C"] and answer["in_line"] == "Apixaban continued"
     # an escaped quote inside a string does not end it; the cut-off {"y": ...} is dropped
     assert (checks.parse_json(r'{"a": "say \"hi\" }", "b": [1, 2], "c": [{"x": 1}, {"y": "z')
             == {"a": 'say "hi" }', "b": [1, 2], "c": [{"x": 1}]})
     assert checks.parse_json("no json at all") is None
-
-
-def test_compact_coverage_by_checklist_number():
-    answer = checks.parse_answer(answer_json(coverage={"C1": "change 1", "C2": "no_change", "C3": "missing_data"}))
-    answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
-    checklist = [{"type": "result", "text": "LVEF improved from 30% to 55%"},
-                 {"type": "medication", "text": "Apixaban 5 mg twice daily"},
-                 {"type": "symptom", "text": "dizzy on standing"},
-                 {"type": "medication", "text": "Ivabradine 5 mg daily"}]
-    md = checks.render(answer, PASSAGES, checklist, len(removed))
-    assert "LVEF improved from 30% to 55% (result): change suggested #1" in md
-    assert "Apixaban 5 mg twice daily (medication): no change" in md
-    assert "dizzy on standing (symptom): needs data" in md
-    assert "Ivabradine 5 mg daily (medication): not addressed" in md

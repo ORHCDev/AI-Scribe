@@ -8,12 +8,13 @@ summary. Accuracy comes before completeness: what cannot be checked is left out 
   2. retrieval   semantic index: recommendations, discussion and studies per query, then the definitions the
                  recommendations use (terms, tables, sections, glossary) from the same guideline
   3. conditions  LLM: each recommendation's conditions met / not met / unknown, with the letter's own words
-                 (checked in code); only recommendations with every condition met can become suggestions,
-                 those with a condition not met are dropped
-  4. answer      LLM: JSON (suggestions, to verify, missing data, coverage of the checklist, ...)
-  5. checks      code: citations exist, suggestions cite an eligible recommendation, numbers are in the cited
+                 (checked in code); those with a condition not met are dropped; a suggestion from one with a
+                 condition not confirmed gets that condition added to its "To verify" by code
+  4. answer      LLM: JSON (suggestions, each with its reason and what to verify first; missing data, ...)
+  5. checks      code: citations exist, suggestions cite a recommendation not excluded, numbers are in the cited
                  passages or the letter; LLM: each statement supported by its sources and fitting the patient
-  6. render      markdown with a source list built from the passages (never from the LLM)
+  6. render      markdown; its sources (built from the passages, never from the LLM) go to the chat window's
+                 collapsible "Sources [N]" list
 
 """
 
@@ -133,11 +134,15 @@ not yet receive, drugs or doses to adjust or stop (including drugs whose indicat
 or monitoring to order, and the evaluation of new symptoms or abnormal findings.
 
 RULES
-- A suggestion may come only from a recommendation under ELIGIBLE RECOMMENDATIONS (the patient meets all its
-  conditions) and must cite it by its number. Discussion, definition and study passages may be cited as
-  support, never alone.
-- A recommendation under CONDITIONS NOT CONFIRMED is never a suggestion: put what has to be confirmed in
-  missing_data (the condition and the result or fact needed).
+- Every suggestion must cite the guideline recommendation it comes from by its number. Discussion, definition
+  and study passages may be cited as support, never alone.
+- Prefer recommendations under ELIGIBLE RECOMMENDATIONS (the letter confirms all their conditions). One under
+  CONDITIONS NOT CONFIRMED may be a suggestion only when the letter makes it likely to apply; then "verify"
+  must say which of its conditions to confirm first.
+- reason: one or two sentences on why - what the cited recommendation says and which facts of the letter make
+  it apply; when a trial or study passage backs it, add its result in a few words and cite that passage too.
+  verify: what to check before acting (a condition, a dose, an interaction, a result, or a trial population
+  that differs from the patient); empty if nothing.
 - Do not suggest what the patient already receives; mention it in in_line.
 - Copy every number (dose, threshold, target, interval) from the cited passage or the letter.
 - When a recommendation depends on a simple point score (e.g. CHA2DS2-VASc, HAS-BLED), compute it from the
@@ -145,29 +150,27 @@ RULES
   SCORE2): put the estimate and its missing inputs in missing_data.
 - Follow the newest guideline when versions disagree.
 - Do not invent patient details.
-- coverage: one entry for EVERY item of the CHECKLIST, by its number (C1, C2, ...): "change" followed by the
-  numbers of the suggestions that address it (e.g. "change 1 3"), "no_change", "missing_data", or
-  "no_evidence" (nothing in the evidence).
-- Keep the reply short: at most 8 suggestions, 5 to_verify, 5 key_evidence and 3 caveats, each one or two
-  sentences in your own words. Never copy whole recommendations; cite them by number instead.
+- Go through every item of the CHECKLIST; leave out items with nothing to suggest.
+- missing_data: facts the letter does not give that a recommendation needs (e.g. an LDL-C value, an aortic
+  diameter), not recommendations.
+- Keep the reply short: at most 8 suggestions, in your own words. Never copy whole recommendations; cite them
+  by number instead.
 - When the question asks something narrower (e.g. which trials fit this patient), answer it in direct_answer,
   citing the passages.
 
 Respond ONLY with JSON:
 {{"direct_answer": "", "direct_answer_cites": [],
- "suggestions": [{{"action": "what to do", "addresses": "the item of the letter it addresses", "cites": [1]}}],
- "to_verify": [{{"text": "dose, interaction or fact to confirm", "cites": []}}],
+ "suggestions": [{{"action": "what to do", "addresses": "the item of the letter it addresses",
+                   "reason": "why (with the trial result if one backs it)", "verify": "what to check first, or empty",
+                   "cites": [1]}}],
  "missing_data": ["result or fact needed, and for which recommendation"],
- "in_line": "one short line: what the current plan already does right",
- "coverage": {{"C1": "change 1", "C2": "no_change", "C3": "missing_data"}},
- "key_evidence": [{{"text": "one sentence: trial or guideline point behind a suggestion", "cites": [1]}}],
- "caveats": ["population fit, what the library does not cover"]}}
+ "in_line": "one short line: what the current plan already does right"}}
 Suggestions are numbered in the order you list them (first = 1), most important first.
 
 USER QUESTION
 "{user_input}"
 
-CHECKLIST (items of the letter to cover)
+CHECKLIST (items of the letter to consider)
 {checklist}
 
 PATIENT CONTEXT (most recent letter from the selected patient's chart, or
@@ -351,7 +354,7 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             "SEARCH QUERIES: " + "; ".join(queries),
             GUIDELINE_VERSION_RULE,
             "ELIGIBLE RECOMMENDATIONS (the letter confirms every condition)\n" + ("\n\n".join(eligible) or "(none)"),
-            "CONDITIONS NOT CONFIRMED (not suggestions: say what has to be confirmed)\n" + ("\n\n".join(unknown) or "(none)"),
+            "CONDITIONS NOT CONFIRMED (a suggestion only with what to confirm in \"verify\")\n" + ("\n\n".join(unknown) or "(none)"),
             "GUIDELINE DISCUSSION (supporting text, not formal recommendations)\n"
             + (format_passages(discussion, start=start) if discussion else "(none found)"),
             "TRIALS AND OTHER STUDIES (RCTs and other research papers)\n"
@@ -428,14 +431,17 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             return WorkflowResult(response=f"No verified answer could be produced ({why}). Please ask again.",
                                   sources=[], metadata={"queries": queries})
 
-        answer, removed = checks.check_answer(answer, passages, eligible, patient_context)
+        unconfirmed = {n: [c["condition"] for c in statuses[n]["conditions"] if c["status"] != "met"]
+                       or ["that the patient meets the recommendation's conditions"]
+                       for n in passages if n <= len(recs) and statuses[n]["status"] == checks.UNKNOWN}
+        answer, removed = checks.check_answer(answer, passages, eligible, patient_context, unconfirmed)
         answer, not_verified = self._verify(answer, passages, patient_context, context)
         removed += not_verified
         if LOG_RETRIEVAL:
             print(f"[Evidence Rag] eligible recommendations: {sorted(eligible)}; removed {len(removed)} statement(s)")
             for r in removed:
                 print(f"[Evidence Rag]   removed {r}")
-        resp = checks.render(answer, passages, checklist, len(removed))
+        resp, sources = checks.render(answer, passages)
 
         metadata_context = evidence_text[:8000]
         if patient_context:
@@ -449,4 +455,4 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             if summary:
                 metadata["evidence_summary"] = summary
                 metadata["evidence_demo_no"] = str(context.curr_demo or "").strip() or None
-        return WorkflowResult(response=resp, sources=[], metadata=metadata)
+        return WorkflowResult(response=resp, sources=sources, metadata=metadata)

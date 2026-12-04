@@ -6,10 +6,10 @@ No models here (the workflow makes the LLM calls); these functions parse the LLM
 letter and the cited passages, and render the final markdown:
   parse_plan          checklist of the letter's items + search queries
   rec_statuses        each recommendation's conditions -> eligible / unknown / excluded (quotes checked)
-  parse_answer        the answer as JSON (suggestions, to verify, missing data, coverage, ...)
+  parse_answer        the answer as JSON (suggestions with their reason and what to verify, missing data, ...)
   check_answer        citations and numbers checked; what fails is dropped
   apply_verification  the LLM's support / patient-fit verdicts; what fails is dropped
-  render              the markdown shown in the chat, with a source list built from the passages themselves
+  render              the markdown shown in the chat, and its sources (built from the passages themselves)
 """
 
 import json
@@ -17,7 +17,6 @@ import re
 
 ELIGIBLE, UNKNOWN, EXCLUDED = "eligible", "unknown", "excluded"
 CHECKLIST_TYPES = ("problem", "symptom", "result", "medication")
-COVERAGE_STATUSES = ("change", "no_change", "missing_data", "no_evidence")
 
 
 def parse_json(text: str) -> dict | None:
@@ -192,37 +191,14 @@ def parse_answer(text: str) -> dict | None:
                 out.append(item)
         return out
 
-    suggestions = items("suggestions", ("action", "addresses"))
+    suggestions = items("suggestions", ("action", "addresses", "reason", "verify"))
     for i, s in enumerate(suggestions, 1):
         s["id"] = i
-    coverage = []
-    raw = data.get("coverage") or []
-    if isinstance(raw, dict):  # compact form: {"C1": "no_change", "C2": "change 1 3", ...}
-        for key, value in raw.items():
-            m = re.fullmatch(r"\s*C?\s*(\d+)\s*", str(key), re.IGNORECASE)
-            words = _one_line(value).lower().replace(",", " ").split()
-            if not m or not words:
-                continue
-            status = words[0]
-            coverage.append({"item": "", "index": int(m.group(1)),
-                             "status": status if status in COVERAGE_STATUSES else "no_evidence",
-                             "suggestions": _cites([w.lstrip("#") for w in words[1:]]), "note": ""})
-    else:
-        for x in raw:
-            if isinstance(x, dict) and _one_line(x.get("item")):
-                status = _one_line(x.get("status")).lower()
-                coverage.append({"item": _one_line(x.get("item")), "index": None,
-                                 "status": status if status in COVERAGE_STATUSES else "no_evidence",
-                                 "suggestions": _cites(x.get("suggestions") or []), "note": _one_line(x.get("note"))})
     return {
         "direct_answer": {"text": _one_line(data.get("direct_answer")), "cites": _cites(data.get("direct_answer_cites") or [])},
         "suggestions": suggestions,
-        "to_verify": items("to_verify"),
         "missing_data": [_one_line(x) for x in data.get("missing_data") or [] if _one_line(x)],
         "in_line": _one_line(data.get("in_line")),
-        "coverage": coverage,
-        "key_evidence": items("key_evidence"),
-        "caveats": [_one_line(x) for x in data.get("caveats") or [] if _one_line(x)],
     }
 
 
@@ -254,38 +230,45 @@ def passage_text(p: dict) -> str:
                                       p.get("cor"), p.get("loe")) if x)
 
 
-def check_answer(answer: dict, passages: dict[int, dict], eligible: set[int], letter: str) -> tuple[dict, list[str]]:
+def check_answer(answer: dict, passages: dict[int, dict], eligible: set[int], letter: str,
+                 unconfirmed: dict[int, list[str]] | None = None) -> tuple[dict, list[str]]:
     """The answer without what its sources do not back, and why each removed statement was removed:
-      suggestions   must cite at least one ELIGIBLE recommendation; every citation must exist; every number
-                    must be in a cited passage or the letter
-      to verify, key evidence, direct answer: citations must exist; numbers in the cited passages or the letter
+      suggestions   must cite a recommendation that is ELIGIBLE or whose conditions are not confirmed
+                    (`unconfirmed`: rec number -> its conditions the letter does not confirm); every citation
+                    must exist; every number (action, reason, what to verify) must be in a cited passage or the
+                    letter. A suggestion that cites no ELIGIBLE recommendation gets the unconfirmed conditions
+                    added to what to verify, by code, so it never reads as confirmed.
+      direct answer citations must exist; numbers in the cited passages or the letter
       in line       numbers in the letter
-      missing data, caveats: numbers somewhere in the evidence or the letter
-    Coverage entries that pointed only to removed suggestions become "no verified recommendation"."""
-    removed = []
+      missing data  numbers somewhere in the evidence or the letter"""
+    removed, unconfirmed = [], unconfirmed or {}
 
-    def ok(text, cites, need_eligible=False, letter_only=False):
+    def ok(text, cites, need_rec=False, letter_only=False):
         if any(c not in passages for c in cites):
             return "cites a passage that does not exist"
-        if need_eligible and not any(c in eligible for c in cites):
-            return "no cited recommendation whose conditions the patient meets"
+        if need_rec and not any(c in eligible or c in unconfirmed for c in cites):
+            return "cites no guideline recommendation the patient may meet"
         sources = [letter] + ([] if letter_only else [passage_text(passages[c]) for c in cites])
         bad = unsupported_numbers(text, sources)
         return f"numbers not in its sources: {', '.join(sorted(bad))}" if bad else ""
 
     kept = []
     for s in answer["suggestions"]:
-        why = ok(f"{s['action']} {s['addresses']}", s["cites"], need_eligible=True)
-        (removed.append(f"suggestion '{s['action'][:60]}': {why}") if why else kept.append(s))
+        why = ok(f"{s['action']} {s['addresses']} {s['reason']} {s['verify']}", s["cites"], need_rec=True)
+        if why:
+            removed.append(f"suggestion '{s['action'][:60]}': {why}")
+            continue
+        if not any(c in eligible for c in s["cites"]):
+            conditions = []
+            for c in s["cites"]:
+                for cond in unconfirmed.get(c, []):
+                    if cond not in conditions:
+                        conditions.append(cond)
+            confirm = "Confirm in the chart: " + "; ".join(conditions) if conditions else \
+                "Confirm in the chart that the patient meets the recommendation's conditions"
+            s["verify"] = f"{s['verify']} {confirm}".strip() if s["verify"] else confirm
+        kept.append(s)
     answer["suggestions"] = kept
-    for key in ("to_verify", "key_evidence"):
-        kept = []
-        for x in answer[key]:
-            why = ok(x["text"], x["cites"])
-            if not why and key == "key_evidence" and not x["cites"]:
-                why = "no citation"
-            (removed.append(f"{key} '{x['text'][:60]}': {why}") if why else kept.append(x))
-        answer[key] = kept
     d = answer["direct_answer"]
     if d["text"]:
         why = ok(d["text"], d["cites"])
@@ -299,32 +282,25 @@ def check_answer(answer: dict, passages: dict[int, dict], eligible: set[int], le
         answer["in_line"] = ""
     # free text without citations: its numbers must be somewhere in the evidence or the letter
     everything = [letter] + [passage_text(p) for p in passages.values()]
-    for key in ("missing_data", "caveats"):
-        kept = []
-        for x in answer[key]:
-            bad = unsupported_numbers(x, everything)
-            (removed.append(f"{key} '{x[:60]}': numbers not in the evidence or the letter") if bad else kept.append(x))
-        answer[key] = kept
-    _fix_coverage(answer)
+    kept = []
+    for x in answer["missing_data"]:
+        bad = unsupported_numbers(x, everything)
+        (removed.append(f"missing_data '{x[:60]}': numbers not in the evidence or the letter") if bad else kept.append(x))
+    answer["missing_data"] = kept
     return answer, removed
 
 
-def _fix_coverage(answer: dict):
-    ids = {s["id"] for s in answer["suggestions"]}
-    for c in answer["coverage"]:
-        if c["status"] == "change":
-            c["suggestions"] = [i for i in c["suggestions"] if i in ids]
-            if not c["suggestions"]:
-                c["status"], c["note"] = "no_evidence", "no verified recommendation"
-
-
 def statements_to_verify(answer: dict) -> list[dict]:
-    """[{"id", "text", "cites"}] for the LLM verification: suggestions (S1..), to verify (V1..), key evidence
-    (K1..) and the direct answer (D)."""
-    out = [{"id": f"S{s['id']}", "text": f"{s['action']} (addresses: {s['addresses']})", "cites": s["cites"]}
-           for s in answer["suggestions"]]
-    out += [{"id": f"V{i}", "text": x["text"], "cites": x["cites"]} for i, x in enumerate(answer["to_verify"], 1)]
-    out += [{"id": f"K{i}", "text": x["text"], "cites": x["cites"]} for i, x in enumerate(answer["key_evidence"], 1)]
+    """[{"id", "text", "cites"}] for the LLM verification: suggestions with their reason and what to verify
+    (S1..) and the direct answer (D)."""
+    out = []
+    for s in answer["suggestions"]:
+        text = f"{s['action']} (addresses: {s['addresses']})"
+        if s["reason"]:
+            text += f" Reason: {s['reason']}"
+        if s["verify"]:
+            text += f" To verify first: {s['verify']}"
+        out.append({"id": f"S{s['id']}", "text": text, "cites": s["cites"]})
     if answer["direct_answer"]["text"]:
         out.append({"id": "D", "text": answer["direct_answer"]["text"], "cites": answer["direct_answer"]["cites"]})
     return out
@@ -348,80 +324,68 @@ def apply_verification(answer: dict, text: str | None) -> tuple[dict, list[str]]
         return False
 
     answer["suggestions"] = [s for s in answer["suggestions"] if passes(f"S{s['id']}", f"suggestion '{s['action'][:60]}'")]
-    answer["to_verify"] = [x for i, x in enumerate(answer["to_verify"], 1) if passes(f"V{i}", f"to_verify '{x['text'][:60]}'")]
-    answer["key_evidence"] = [x for i, x in enumerate(answer["key_evidence"], 1)
-                              if passes(f"K{i}", f"key_evidence '{x['text'][:60]}'")]
     if answer["direct_answer"]["text"] and not passes("D", "direct answer"):
         answer["direct_answer"] = {"text": "", "cites": []}
-    _fix_coverage(answer)
     return answer, removed
 
 
 # ── Rendering ──────────────────────────────────────────────────────────────────────────────────────────────
-_COVERAGE_LABEL = {"change": "change suggested", "no_change": "no change", "missing_data": "needs data",
-                   "no_evidence": "no verified recommendation in the library"}
-
-
-def _cite_text(cites: list[int]) -> str:
-    return (" " + "".join(f"[{c}]" for c in cites)) if cites else ""
+def _grade(p: dict) -> str:
+    m = re.match(r"Recommendation \(([^)]*)\)", p.get("text") or "")
+    return m.group(1) if m else ""
 
 
 def source_line(n: int, p: dict) -> str:
     """"[n] <source> (<year>), p.<page>, <grade>" from the passage itself, never from the LLM."""
     page = p.get("page_label") or p.get("page")
-    grade = ""
-    m = re.match(r"Recommendation \(([^)]*)\)", p.get("text") or "")
-    if m:
-        grade = f", {m.group(1)}"
+    grade = f", {_grade(p)}" if _grade(p) else ""
     year = f" ({p['year']})" if p.get("year") else ""
-    return f"[{n}] {p.get('source', '')}{year}, p.{page}{grade}"
+    return f"[{n}] {' '.join(str(p.get('source', '')).split())}{year}, p.{page}{grade}"
 
 
-def render(answer: dict, passages: dict[int, dict], checklist: list[dict], removed: int) -> str:
-    """The answer as markdown, with a source list for every passage it cites."""
-    parts, cited = [], []
+def source_entry(n: int, p: dict) -> dict:
+    """A source for the chat window's "Sources [N]" list (UI/Widgets/SourcesWindow.py shows
+    "<Type> | <data_type> | <id> | <date>")."""
+    page = p.get("page_label") or p.get("page")
+    year = f" ({p['year']})" if p.get("year") else ""
+    detail = ", ".join(x for x in (f"p.{page}" if page else "", _grade(p)) if x)
+    return {"source_type": "study" if p.get("doc_type") == "study" else "guideline",
+            "id": f"[{n}] {' '.join(str(p.get('source', '')).split())}{year}",
+            "data_type": detail, "obs_date": None, "score": None}
+
+
+def render(answer: dict, passages: dict[int, dict]) -> tuple[str, list[dict]]:
+    """The answer as markdown, and its sources for the chat window's collapsible list. Citations are
+    renumbered [1], [2], ... in the order they first appear."""
+    parts, shown = [], {}  # passage number -> number shown
 
     def cite(cs):
+        out = ""
         for c in cs:
-            if c not in cited:
-                cited.append(c)
-        return _cite_text(cs)
+            if c not in passages:
+                continue
+            if c not in shown:
+                shown[c] = len(shown) + 1
+            out += f"[{shown[c]}]"
+        return f" {out}" if out else ""
 
     d = answer["direct_answer"]
     if d["text"]:
         parts.append("### Answer\n" + d["text"] + cite(d["cites"]))
     if answer["suggestions"]:
-        lines = [f"{i}. {s['action']}" + (f" (addresses: {s['addresses']})" if s["addresses"] else "") + cite(s["cites"])
-                 for i, s in enumerate(answer["suggestions"], 1)]
+        lines = []
+        for i, s in enumerate(answer["suggestions"], 1):
+            lines.append(f"{i}. {s['action']}{cite(s['cites'])}")
+            if s["reason"]:
+                lines.append(f"   Why: {s['reason']}")
+            if s["verify"]:
+                lines.append(f"   To verify: {s['verify']}")
         parts.append("### Suggested changes and gaps\n" + "\n".join(lines))
     else:
-        parts.append("### Suggested changes and gaps\nNo change could be recommended from the library with its "
-                     "conditions confirmed in the letter.")
-    if answer["to_verify"]:
-        parts.append("### To verify\n" + "\n".join(f"- {x['text']}{cite(x['cites'])}" for x in answer["to_verify"]))
+        parts.append("### Suggested changes and gaps\nNo change could be recommended from the library.")
     if answer["missing_data"]:
         parts.append("### Missing data\n" + "\n".join(f"- {x}" for x in answer["missing_data"]))
     if answer["in_line"]:
         parts.append("### Already in line with the current plan\n" + answer["in_line"])
-    by_text = {c["item"].lower(): c for c in answer["coverage"] if c["item"]}
-    by_index = {c["index"]: c for c in answer["coverage"] if c.get("index")}
-    shown = {s["id"]: i for i, s in enumerate(answer["suggestions"], 1)}  # suggestion id -> number shown
-    if checklist:
-        lines = []
-        for i, item in enumerate(checklist, 1):
-            c = by_index.get(i) or by_text.get(item["text"].lower())
-            status = _COVERAGE_LABEL[c["status"]] if c else "not addressed"
-            refs = "".join(f" #{shown[i]}" for i in (c or {}).get("suggestions") or [] if i in shown)
-            note = f" - {c['note']}" if c and c.get("note") else ""
-            lines.append(f"- {item['text']} ({item['type']}): {status}{refs}{note}")
-        parts.append("### Letter items checked\n" + "\n".join(lines))
-    if answer["key_evidence"]:
-        parts.append("### Key evidence\n" + "\n".join(f"- {x['text']}{cite(x['cites'])}" for x in answer["key_evidence"]))
-    if answer["caveats"]:
-        parts.append("### Caveats\n" + "\n".join(f"- {x}" for x in answer["caveats"]))
-    if cited:
-        parts.append("### Sources\n" + "\n".join(source_line(n, passages[n]) for n in sorted(cited) if n in passages))
-    if removed:
-        parts.append(f"_{removed} statement(s) left out because they could not be verified against the cited "
-                     "sources and the letter._")
-    return "\n\n".join(parts)
+    sources = [source_entry(m, passages[n]) for n, m in sorted(shown.items(), key=lambda x: x[1])]
+    return "\n\n".join(parts), sources

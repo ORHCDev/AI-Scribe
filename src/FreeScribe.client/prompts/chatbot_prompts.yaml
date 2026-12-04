@@ -969,11 +969,15 @@ evidence_rag_answer: |
   or monitoring to order, and the evaluation of new symptoms or abnormal findings.
 
   RULES
-  - A suggestion may come only from a recommendation under ELIGIBLE RECOMMENDATIONS (the patient meets all its
-    conditions) and must cite it by its number. Discussion, definition and study passages may be cited as
-    support, never alone.
-  - A recommendation under CONDITIONS NOT CONFIRMED is never a suggestion: put what has to be confirmed in
-    missing_data (the condition and the result or fact needed).
+  - Every suggestion must cite the guideline recommendation it comes from by its number. Discussion, definition
+    and study passages may be cited as support, never alone.
+  - Prefer recommendations under ELIGIBLE RECOMMENDATIONS (the letter confirms all their conditions). One under
+    CONDITIONS NOT CONFIRMED may be a suggestion only when the letter makes it likely to apply; then "verify"
+    must say which of its conditions to confirm first.
+  - reason: one or two sentences on why - what the cited recommendation says and which facts of the letter make
+    it apply; when a trial or study passage backs it, add its result in a few words and cite that passage too.
+    verify: what to check before acting (a condition, a dose, an interaction, a result, or a trial population
+    that differs from the patient); empty if nothing.
   - Do not suggest what the patient already receives; mention it in in_line.
   - Copy every number (dose, threshold, target, interval) from the cited passage or the letter.
   - When a recommendation depends on a simple point score (e.g. CHA2DS2-VASc, HAS-BLED), compute it from the
@@ -981,29 +985,27 @@ evidence_rag_answer: |
     SCORE2): put the estimate and its missing inputs in missing_data.
   - Follow the newest guideline when versions disagree.
   - Do not invent patient details.
-  - coverage: one entry for EVERY item of the CHECKLIST, by its number (C1, C2, ...): "change" followed by the
-    numbers of the suggestions that address it (e.g. "change 1 3"), "no_change", "missing_data", or
-    "no_evidence" (nothing in the evidence).
-  - Keep the reply short: at most 8 suggestions, 5 to_verify, 5 key_evidence and 3 caveats, each one or two
-    sentences in your own words. Never copy whole recommendations; cite them by number instead.
+  - Go through every item of the CHECKLIST; leave out items with nothing to suggest.
+  - missing_data: facts the letter does not give that a recommendation needs (e.g. an LDL-C value, an aortic
+    diameter), not recommendations.
+  - Keep the reply short: at most 8 suggestions, in your own words. Never copy whole recommendations; cite them
+    by number instead.
   - When the question asks something narrower (e.g. which trials fit this patient), answer it in direct_answer,
     citing the passages.
 
   Respond ONLY with JSON:
   {{"direct_answer": "", "direct_answer_cites": [],
-   "suggestions": [{{"action": "what to do", "addresses": "the item of the letter it addresses", "cites": [1]}}],
-   "to_verify": [{{"text": "dose, interaction or fact to confirm", "cites": []}}],
+   "suggestions": [{{"action": "what to do", "addresses": "the item of the letter it addresses",
+                     "reason": "why (with the trial result if one backs it)", "verify": "what to check first, or empty",
+                     "cites": [1]}}],
    "missing_data": ["result or fact needed, and for which recommendation"],
-   "in_line": "one short line: what the current plan already does right",
-   "coverage": {{"C1": "change 1", "C2": "no_change", "C3": "missing_data"}},
-   "key_evidence": [{{"text": "one sentence: trial or guideline point behind a suggestion", "cites": [1]}}],
-   "caveats": ["population fit, what the library does not cover"]}}
+   "in_line": "one short line: what the current plan already does right"}}
   Suggestions are numbered in the order you list them (first = 1), most important first.
 
   USER QUESTION
   "{user_input}"
 
-  CHECKLIST (items of the letter to cover)
+  CHECKLIST (items of the letter to consider)
   {checklist}
 
   PATIENT CONTEXT (most recent letter from the selected patient's chart, or
