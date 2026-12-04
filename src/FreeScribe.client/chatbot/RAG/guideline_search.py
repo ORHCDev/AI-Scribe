@@ -14,6 +14,8 @@ _INDEX: GuidelineIndex | None = None
 # discussion text; "what's new" summary tables are often mis-extracted. Tuned on
 # guideline_gold.yaml with guideline_eval --rec-boost.
 KIND_BOOST = {"recommendation": 1.0, "text": 0.0, "summary": -3.0}
+# A recommendation's supportive text shown to the LLM, at most this many characters (the index keeps it whole)
+SUPPORTIVE_PROMPT_CHARS = 1500
 
 
 def _rerank_logits(vec_search, query: str, docs: list[dict], key: str) -> list[float]:
@@ -125,7 +127,13 @@ def format_passages(passages: list[dict], start: int = 1) -> str:
         section = f", section {p['section']}" if p.get("section") else ""
         kind = labels.get(p.get("kind", "text"), "DISCUSSION")
         published = f"published {p['year']}; " if p.get("year") else ""
-        parts.append(f"[{i}] {kind} | {p['source']} ({published}{page_ref(p)}{section})\n{p['text']}")
+        table = f"Table: {p['table']}\n" if p.get("table") else ""
+        supportive = ""
+        if p.get("supportive"):
+            s = p["supportive"]
+            supportive = "\nSupportive text: " + (s[:SUPPORTIVE_PROMPT_CHARS].rsplit(" ", 1)[0] + " ..."
+                                                    if len(s) > SUPPORTIVE_PROMPT_CHARS else s)
+        parts.append(f"[{i}] {kind} | {p['source']} ({published}{page_ref(p)}{section})\n{table}{p['text']}{supportive}")
     return "\n\n".join(parts)
 
 

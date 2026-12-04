@@ -137,6 +137,12 @@ def quote_in_letter(quote: str, letter: str) -> bool:
     return False
 
 
+# The kinds of condition the prompt lists; a reply that gives one of these as a condition says nothing
+_CATEGORY_NAMES = {"population", "diagnosis", "severity", "rhythm", "ejection fraction", "risk category",
+                   "laboratory threshold", "current or previous treatment", "current treatment", "previous treatment",
+                   "absence of a contraindication", "contraindication"}
+
+
 def rec_statuses(text: str, numbers: list[int], letter: str) -> dict[int, dict]:
     """{n: {"status", "conditions"}} for each recommendation number. A condition counts as met or not met only
     when its evidence quote is really in the letter (otherwise it is unknown). All met -> eligible; any not met
@@ -152,7 +158,10 @@ def rec_statuses(text: str, numbers: list[int], letter: str) -> dict[int, dict]:
     for n in numbers:
         conditions = []
         for c in (by_n.get(n) or {}).get("conditions") or []:
-            if not isinstance(c, dict) or not _one_line(c.get("condition")):
+            if isinstance(c, list):  # compact form: [condition, status, evidence]
+                c = dict(zip(("condition", "status", "evidence"), c))
+            if not isinstance(c, dict) or not _one_line(c.get("condition")) \
+                    or _one_line(c.get("condition")).lower() in _CATEGORY_NAMES:
                 continue
             status = _one_line(c.get("status")).lower()
             evidence = _one_line(c.get("evidence"))
@@ -225,9 +234,23 @@ def unsupported_numbers(statement: str, sources: list[str]) -> set[str]:
 
 
 def passage_text(p: dict) -> str:
-    """What a passage can be checked against: its text and its own year / page / grade."""
-    return " ".join(str(x) for x in (p.get("text"), p.get("year"), p.get("page_label"), p.get("page"),
-                                      p.get("cor"), p.get("loe")) if x)
+    """What a passage can be checked against: its text (with a recommendation's table title and supportive
+    text) and its own year / page / grade."""
+    return " ".join(str(x) for x in (p.get("table"), p.get("text"), p.get("supportive"), p.get("year"),
+                                      p.get("page_label"), p.get("page"), p.get("cor"), p.get("loe")) if x)
+
+
+# A suggestion that only keeps what the patient already receives or does ("Continue GDMT") is not a change
+_ALREADY_RE = re.compile(r"^\s*(?:continue|maintain|keep|carry on|remain)\b", re.IGNORECASE)
+
+
+def move_already_done(answer: dict) -> list[str]:
+    """Suggestions that only continue the current plan go to in_line; returns their actions."""
+    moved = [s["action"] for s in answer["suggestions"] if _ALREADY_RE.match(s["action"])]
+    if moved:
+        answer["suggestions"] = [s for s in answer["suggestions"] if not _ALREADY_RE.match(s["action"])]
+        answer["in_line"] = "; ".join(x.strip().rstrip(".;") for x in [answer["in_line"], *moved] if x.strip()) + "."
+    return moved
 
 
 def check_answer(answer: dict, passages: dict[int, dict], eligible: set[int], letter: str,
@@ -239,7 +262,7 @@ def check_answer(answer: dict, passages: dict[int, dict], eligible: set[int], le
                     letter. A suggestion that cites no ELIGIBLE recommendation gets the unconfirmed conditions
                     added to what to verify, by code, so it never reads as confirmed.
       direct answer citations must exist; numbers in the cited passages or the letter
-      in line       numbers in the letter
+      in line       numbers in the letter (suggestions that only continue the current plan are moved here)
       missing data  numbers somewhere in the evidence or the letter"""
     removed, unconfirmed = [], unconfirmed or {}
 
@@ -287,6 +310,7 @@ def check_answer(answer: dict, passages: dict[int, dict], eligible: set[int], le
         bad = unsupported_numbers(x, everything)
         (removed.append(f"missing_data '{x[:60]}': numbers not in the evidence or the letter") if bad else kept.append(x))
     answer["missing_data"] = kept
+    move_already_done(answer)  # after the checks: what moves was checked against its cited passages
     return answer, removed
 
 
@@ -369,23 +393,27 @@ def render(answer: dict, passages: dict[int, dict]) -> tuple[str, list[dict]]:
             out += f"[{shown[c]}]"
         return f" {out}" if out else ""
 
+    def renumber(text):
+        """Citations the LLM wrote inside a sentence ("[2, 27]") get the numbers shown in the source list."""
+        return _CITE_RE.sub(lambda m: cite(_cites(re.split(r"[,–-]", m.group(0).strip("[] ")))).strip(), text).strip()
+
     d = answer["direct_answer"]
     if d["text"]:
-        parts.append("### Answer\n" + d["text"] + cite(d["cites"]))
+        parts.append("### Answer\n" + renumber(d["text"]) + cite(d["cites"]))
     if answer["suggestions"]:
         lines = []
         for i, s in enumerate(answer["suggestions"], 1):
-            lines.append(f"{i}. {s['action']}{cite(s['cites'])}")
+            lines.append(f"{i}. {renumber(s['action'])}{cite(s['cites'])}")
             if s["reason"]:
-                lines.append(f"   Why: {s['reason']}")
+                lines.append(f"   Why: {renumber(s['reason'])}")
             if s["verify"]:
-                lines.append(f"   To verify: {s['verify']}")
+                lines.append(f"   To verify: {renumber(s['verify'])}")
         parts.append("### Suggested changes and gaps\n" + "\n".join(lines))
     else:
         parts.append("### Suggested changes and gaps\nNo change could be recommended from the library.")
     if answer["missing_data"]:
-        parts.append("### Missing data\n" + "\n".join(f"- {x}" for x in answer["missing_data"]))
+        parts.append("### Missing data\n" + "\n".join(f"- {renumber(x)}" for x in answer["missing_data"]))
     if answer["in_line"]:
-        parts.append("### Already in line with the current plan\n" + answer["in_line"])
+        parts.append("### Already in line with the current plan\n" + renumber(answer["in_line"]))
     sources = [source_entry(m, passages[n]) for n, m in sorted(shown.items(), key=lambda x: x[1])]
     return "\n\n".join(parts), sources

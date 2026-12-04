@@ -23,9 +23,12 @@ def _tokens(text: str) -> set[str]:
 def context_text(chunk: dict) -> str:
     """Text used for both embedding and reranking: guideline name and section give the
     models the context a bare passage lacks (e.g. that it is the chronic coronary disease
-    guideline). Measured: hit@1 0.82 -> 0.91 on guideline_gold.yaml."""
+    guideline). Measured: hit@1 0.82 -> 0.91 on guideline_gold.yaml.
+    A recommendation read from a table also carries the table's title and its supportive text (after the
+    recommendation, so the models' length limit cuts the supportive text, never the recommendation)."""
     head = f"{chunk['source']} — {chunk['section']}" if chunk.get("section") else chunk["source"]
-    return f"{head}\n{chunk['text']}"
+    parts = [head, chunk.get("table") or "", chunk["text"], chunk.get("supportive") or ""]
+    return "\n".join(p for p in parts if p)
 
 
 class GuidelineIndex:

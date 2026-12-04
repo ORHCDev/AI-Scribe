@@ -4,6 +4,7 @@
 # --dry-run extracts and chunks only (no embedding model needed) and prints stats.
 
 import argparse
+import difflib
 import hashlib
 import json
 import re
@@ -82,6 +83,15 @@ ESC_TABLE_HEAD_RE = re.compile(r"(?:Recommendations?\s+)?Class\s?a?\s*Level\s?b?
 # An ESC "row" that holds a section number (4.6.3.2.1.) or a "... are shown in ..." sentence is narrative text
 # that ran into the next row's class/level, not a recommendation.
 ESC_NARRATIVE_RE = re.compile(r"(?:^|\s)\d+(?:\.\d+){2,}\.?\s+[A-Z]|\bare shown in\b")
+# Text that ran into a row from around the table: its footnotes ("aClass of recommendation. bLevel of evidence."),
+# a "Continued" table title, or another table's title
+# the table legend, not a row; a row with a "Continued" or "Recommendations for ..." heading in front is kept
+# (the heading is taken off or, when a table already gave the row, the copy is dropped by _overlaps)
+# wording every ESC recommendation row has: "is recommended / should be considered / may be considered / is not
+# recommended", and "is indicated" (most Class I rows of older ESC guidelines) or, in diagnostic-criteria rows,
+# "is confirmed / is highly probable"
+ESC_ROW_VERB_RE = re.compile(r"recommended|considered|should|may be|\bnot\b|indicated|confirmed|probable|must\b")
+ESC_NOT_A_ROW_RE = re.compile(r"Class of recommendation|Level of evidence")
 
 # Older ACC/AHA guidelines (about 2014 and before): a "Class I" / "Class IIa" / "Class III: Harm" heading, then
 # numbered recommendations, each ending "(Level of Evidence: B)".
@@ -92,11 +102,14 @@ ITEM_RE = re.compile(r"(?:^|\s)\d{1,2}\.\s+(?=[A-Z])")
 # CCS and other GRADE guidelines: numbered "We recommend / We suggest ..." items ending
 # "(Strong Recommendation; High-Quality Evidence)".
 GRADE_RE = re.compile(
-    r"\(\s*(?P<strength>Strong|Conditional|Weak)\s+Recommendations?\s*[;,]\s*"
+    r"\(\s*(?P<strength>Strong|Conditional|Weak)\s+Recommenda-?\s*tions?\s*[;,]\s*"  # "Recommenda- tion" (line break)
     r"(?P<quality>High|Moderate|Low|Very[\s-]*Low)[\s-]*Quality\s+(?:of\s+)?Evidence\s*\)",
     re.IGNORECASE,
 )
 GRADE_HEAD_RE = re.compile(r"(?:^|\s)RECOMMENDATIONS?\s")
+# Lettered sub-items of one graded recommendation: "we recommend use of: a. GLP-1RA ... (Strong ...), b. SGLT2i ..."
+GRADE_SUBITEM_RE = re.compile(r"^\W*(?P<letter>[b-h])\.\s+(?P<item>.+)$", re.DOTALL)
+GRADE_STEM_RE = re.compile(r"^(?P<stem>.+?:)\s*a\.\s+", re.DOTALL)
 GRADE_VERB_RE = re.compile(r"\bWe\s+(?:strongly\s+)?(?:recommend|suggest)", re.IGNORECASE)
 # Wording every graded recommendation has; a "row" without it is a figure legend or table that was caught.
 REC_VERB_RE = re.compile(
@@ -316,7 +329,8 @@ def _trim_to_sentence(text: str) -> str:
     return text[: m[-1].end()].strip() if m else text.strip()
 
 
-def _recommendations(stream: str, spans: list[tuple]) -> list[dict]:
+def _recommendations(stream: str, spans: list[tuple], skip: frozenset = frozenset(),
+                     esc_tables: bool = False) -> list[dict]:
     """Splits the cleaned document text into one record per guideline recommendation.
 
     Every detector runs on every document (no choice by filename), and each one only takes text that carries
@@ -326,6 +340,9 @@ def _recommendations(stream: str, spans: list[tuple]) -> list[dict]:
       ESC table rows       "... may be considered.85 IIb A"        (only in documents with ESC "Class Level" tables)
       older ACC/AHA        "Class I 1. ... (Level of Evidence: C)"
       CCS / GRADE          "1. We recommend ... (Strong Recommendation; High-Quality Evidence)."
+    `skip` names the families ("aha", "esc") whose rows were already read from the PDF's tables
+    (_table_recommendations), so they are not read a second time from the text. `esc_tables`: the document has
+    ESC "Class Level" table headers (they can be missing from `stream`, which drops lines repeated on many pages).
     """
     def meta_at(pos):
         cur = spans[0]
@@ -343,15 +360,16 @@ def _recommendations(stream: str, spans: list[tuple]) -> list[dict]:
             body = _last_sentences(body)
         _, page, section, summary = meta_at(pos)
         body = TRAILING_CITATION_RE.sub("", body)
-        if summary or len(body) < 40 or (loose_layout and not REC_VERB_RE.search(body)):
+        # table rows (not loose_layout) can be short: "Routine use of UFH is recommended."
+        if summary or len(body) < (40 if loose_layout else 20) or (loose_layout and not REC_VERB_RE.search(body)):
             return
         recs.append({"page": page, "section": section, "cor": cor, "loe": loe,
-                     "text": f"Recommendation ({label}): {body}"})
+                     "text": f"Recommendation ({label}): {_clean_rec_text(body)}"})
 
     recs = []
 
     # ACC/AHA table rows (2017 and later)
-    starts = list(AHA_REC_RE.finditer(stream))
+    starts = [] if "aha" in skip else list(AHA_REC_RE.finditer(stream))
     for i, m in enumerate(starts):
         end = starts[i + 1].start() if i + 1 < len(starts) else len(stream)
         body = stream[m.end(): min(end, m.end() + 1200)]
@@ -366,7 +384,7 @@ def _recommendations(stream: str, spans: list[tuple]) -> list[dict]:
         add(m.start(), cor, loe, f"COR {cor}, LOE {loe}", body, loose_layout=False)
 
     # ESC table rows
-    if len(ESC_TABLE_HEAD_RE.findall(stream)) >= 2:
+    if "esc" not in skip and (esc_tables or len(ESC_TABLE_HEAD_RE.findall(stream)) >= 2):
         prev = 0
         for m in ESC_REC_END_RE.finditer(stream):
             body = stream[prev: m.start()]
@@ -378,8 +396,9 @@ def _recommendations(stream: str, spans: list[tuple]) -> list[dict]:
                 body = body[-700:]
                 cut = re.search(r"[.)]\d*\s+(?=[A-Z])", body)
                 body = body[cut.end():] if cut else body
-            body = re.sub(r"^(?:New|Revised)\s+", "", body.strip())
-            if ESC_NARRATIVE_RE.search(body) or not re.search(r"recommended|considered|should|may be|not", body):
+            body = re.sub(r"^(?:Continued\s+)?(?:New|Revised)?\s*", "", body.strip())
+            if (ESC_NARRATIVE_RE.search(body) or ESC_NOT_A_ROW_RE.search(body)
+                    or not ESC_ROW_VERB_RE.search(body)):
                 continue
             add(m.start(), m.group("cor"), m.group("loe"), f"Class {m.group('cor')}, Level {m.group('loe')}", body,
                 loose_layout=False)
@@ -402,10 +421,20 @@ def _recommendations(stream: str, spans: list[tuple]) -> list[dict]:
         add(m.start(), current, loe, f"Class {current}, Level of Evidence {loe}", segment[items[-1].end():])
 
     # CCS / GRADE: "We recommend ... (Strong Recommendation; High-Quality Evidence)"
-    prev = 0
+    prev, stem = 0, ""
     for m in GRADE_RE.finditer(stream):
         segment = stream[prev: m.start()]
         prev = m.end()
+        strength = m.group("strength").capitalize()
+        quality = re.sub(r"[\s-]+", " ", m.group("quality")).capitalize()
+        label = f"{strength} recommendation, {quality}-quality evidence"
+        # "b. SGLT2i to reduce ..." right after item a.'s grade: the stem ("In adults with T2D ..., we recommend
+        # use of:") is in item a., so the sub-item gets it back
+        sub = GRADE_SUBITEM_RE.match(segment)
+        if stem and sub and len(segment) < 800:
+            add(m.start(), strength, quality, label, f"{stem} {sub.group('item').strip()}")
+            continue
+        stem = ""
         marks = [x.end() for x in (list(ITEM_RE.finditer(segment))[-1:] + list(GRADE_HEAD_RE.finditer(segment))[-1:])]
         if marks:
             body = segment[max(marks):]
@@ -419,10 +448,464 @@ def _recommendations(stream: str, spans: list[tuple]) -> list[dict]:
         verb = GRADE_VERB_RE.search(body).start()
         start = max(body.rfind(". ", 0, verb), body.rfind("; ", 0, verb))
         body = body[start + 2:] if start != -1 else body
-        strength = m.group("strength").capitalize()
-        quality = re.sub(r"[\s-]+", " ", m.group("quality")).capitalize()
-        add(m.start(), strength, quality, f"{strength} recommendation, {quality}-quality evidence", body)
+        has_stem = GRADE_STEM_RE.match(re.sub(r"\s+", " ", body).strip())
+        if has_stem:
+            stem = has_stem.group("stem")
+        add(m.start(), strength, quality, label, body)
     return recs
+
+
+# ── Recommendation tables, read by layout ─────────────────────────────────────────────────────────────────────
+# ACC/AHA ("COR | LOE | Recommendations") and ESC ("Recommendations | Class | Level") recommendation tables are
+# read with PyMuPDF's table finder, cell by cell, so a row's grade stays with its text whatever order the PDF
+# stores the text in, and rows without a number ("I B-NR A detailed history ...") are read too.
+TABLE_COR_RE = re.compile(r"^(?:I|IIa|IIb|III(?::\s*(?:No Benefit|Harm))?|1|2a|2b|3(?::\s*(?:No Benefit|Harm))?)$")
+TABLE_LOE_CODE = r"(?:A|B|C|B-R|B-NR|C-LD|C-EO)"
+TABLE_LOE_RE = re.compile(rf"^{TABLE_LOE_CODE}(?:\s*(?:,|/|and)?\s*{TABLE_LOE_CODE})*$")
+# Pages worth running the table finder on
+TABLE_PAGE_RE = re.compile(r"\bCOR\b\s*\n?\s*\bLOE\b|\bClass[a-d*†‡]?\s+Level[a-d*†‡]?\b")
+TABLE_PAGE_AHA_RE = re.compile(r"\bCOR\b\s*\bLOE\b")
+COR_HEAD_RE = re.compile(r"^(?:cor|class[a-d*†‡]?)$")
+LOE_HEAD_RE = re.compile(r"^(?:loe|level[a-d*†‡]?)$")
+SUPPLEMENT_RE = re.compile(r"^See Online Data Supplements?\b", re.IGNORECASE)
+TITLE_TAIL_RE = re.compile(r"\s*(?:Referenced studies that support|References that support).*$", re.IGNORECASE)
+CONTINUED_RE = re.compile(r"\s*\(?\bContinued\b\)?\s*", re.IGNORECASE)
+TITLE_ABOVE_RE = re.compile(r"(?:Recommendation Table \d+\s*[—–-]\s*)?(Recommendations? (?:for|on|regarding|in)\b.+)$",
+                            re.DOTALL)
+JUNK_ROW_RE = re.compile(r"^(?:Recommendations?|COR LOE Recommendations?|©.*|\(?Continued\)?)$", re.IGNORECASE)
+REC_NUMBER_RE = re.compile(r"^(\d{1,2})\.\s+(?=\S)")
+# ACC/AHA 2019+ put each table's supportive text after the table, numbered like its rows
+SUPPORTIVE_RE = re.compile(r"Recommendation-Specific Supportive Text")
+SUPPORTIVE_END_RE = re.compile(
+    r"\sRecommendation-Specific Supportive Text|\sSynopsis\b|\sRecommendations? for [A-Z]|\sReferences? that support"
+    r"|\s\d{1,2}\.\d{1,2}(?:\.\d{1,2}){0,2}\.?\s+[A-Z][a-z]|\s(?:FIGURE|TABLE)\s+\d+\b|\s(?:Figure|Table)\s+\d+\.\s+[A-Z]")
+SUPPORTIVE_MAX_CHARS = 15000
+# Headings that recur under every ACC/AHA recommendation table: kept although they repeat on many pages (the
+# running header/footer filter would drop them), because they mark where each table's supportive text starts
+KEEP_HEADING_RE = re.compile(r"^(?:Recommendation-Specific Supportive Text|Synopsis)\b")
+SUPPORTIVE_ITEM_RE = re.compile(r"(?:^|\s)(\d{1,2})\.\s+(?=[A-Z])")
+
+
+def _cell(text) -> str:
+    """One table cell as a single line: soft hyphens and line breaks removed, words split across lines joined."""
+    if not text:
+        return ""
+    t = re.sub("\xad\\s*\n\\s*", "", str(text))  # soft hyphen at a line break: "set\xad\nting" -> "setting"
+    t = t.replace("\xad", "").replace("\x02", "–")  # some ESC PDFs encode the en dash as \x02
+    t = re.sub(r"[ -​ ]", " ", t)
+    t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", t)
+    t = re.sub(r"([a-z])-\n([a-z])", r"\1\2", t)
+    t = re.sub(r"\s*\n\s*", " ", t)
+    return WS_RE.sub(" ", t).strip()
+
+
+def _grade(cell: str) -> str:
+    g = re.sub(r"[*†‡\s]+$", "", cell or "").strip()
+    # a journal's "ACCEPTED MANUSCRIPT" watermark runs down the page and leaves single letters in the cells:
+    # "C A" or "A A A" in a LOE cell; the grade is the last letter
+    if re.fullmatch(r"(?:[ABC]\s+)+[ABC]", g):
+        g = g.split()[-1]
+    return g
+
+
+# watermark letters in front of a numbered recommendation: "E T 1. Weight loss is recommended ..."
+WATERMARK_LEAD_RE = re.compile(r"^(?:[A-Z]\s+){1,3}(?=\d{1,2}\.\s)")
+
+
+def _zone(head_row: list[str] | None, col: int) -> list[int]:
+    """The grade column and the empty-headed columns after it: a row's grade can sit one column off when the
+    header cell spans two columns (['COR', '', 'LOE', '', 'Recommendations'])."""
+    if not head_row:
+        return [col]
+    cols = [col]
+    for j in range(col + 1, len(head_row)):
+        if head_row[j]:
+            break
+        cols.append(j)
+    return cols
+
+
+def _join(a: str, b: str) -> str:
+    if a.endswith("-") and b[:1].islower() and a[-2:-1].isalpha():
+        return a[:-1] + b
+    return f"{a} {b}".strip()
+
+
+def _ends_sentence(text: str) -> bool:
+    t = TRAILING_CITATION_RE.sub("", text or "").rstrip()
+    return t.endswith((".", ".)", ")", "]", "?"))
+
+
+def _grade_columns(rows: list[list[str]]) -> tuple[int, int, int, str] | None:
+    """(header row, COR column, LOE column, "aha" | "esc") of a recommendation table, or None."""
+    for i, row in enumerate(rows[:6]):
+        low = [c.lower() for c in row]
+        cor = next((j for j, c in enumerate(low) if COR_HEAD_RE.match(c)), None)
+        loe = next((j for j, c in enumerate(low) if LOE_HEAD_RE.match(c)), None)
+        if cor is not None and loe is not None and cor != loe:
+            return i, cor, loe, "aha" if low[cor] == "cor" else "esc"
+    return None
+
+
+def _split_numbered(text: str) -> dict[int, str]:
+    """{1: "...", 2: "..."} for text numbered 1., 2., 3. in order ({} when it does not start at 1)."""
+    marks, want = [], 1
+    for m in SUPPORTIVE_ITEM_RE.finditer(text):
+        if int(m.group(1)) == want:
+            marks.append((want, m.start(1), m.end()))
+            want += 1
+    if not marks:
+        return {}
+    out = {}
+    for k, (n, _, body_start) in enumerate(marks):
+        end = marks[k + 1][1] if k + 1 < len(marks) else len(text)
+        out[n] = text[body_start:end].strip()
+    return out
+
+
+def _continued_columns(rows: list[list[str]], state: dict) -> tuple[int, int, int, str] | None:
+    """Columns of a table without a header row that continues the last recommendation table (same number of
+    columns, and its grade columns hold grades): (-1, COR column, LOE column, family), or None."""
+    last = state.get("cols")
+    if not last or not rows or len(rows[0]) != last[4]:
+        return None
+    _, cor, loe, family, _ = last
+    graded = sum(1 for r in rows if TABLE_COR_RE.match(_grade(r[cor])) and TABLE_LOE_RE.match(_grade(r[loe])))
+    return (-1, cor, loe, family) if graded else None
+
+
+# reference numbers (and a footnote letter) at the end of a table row: "stenosis >50%.c 68–71", "stenosis382–389"
+ROW_REFS_RE = re.compile(r"(?:(?<=[a-z])|(?<=[.)%\]])\s?[a-d]?\s?)\d{2,4}(?:\s?[–,-]\s?\d{1,4})*\s*[_,]?\s*$")
+
+
+def _strip_refs(text: str) -> str:
+    return ROW_REFS_RE.sub("", text).rstrip(" ,_")
+
+
+# the next table's title read into the end of a row: "... should be consideredd Recommendations for treatment
+# decisions during follow-up", "... Section 6. Recommendations for cardiomyopathies"
+TITLE_GLUE_RE = re.compile(r"\s(?:[IV]{1,3}[ab]?\s[ABC]\s)?(?:Section \d+\.\s*)?(?:Recommendation Table \d+\s*[—–-]\s*)?"
+                           r"Recommendations? (?:for|on|in|according)\b")
+# a page break inside a row: "... sinus or IIa C Continued junctional bradycardia ..."
+PAGE_BREAK_GRADE_RE = re.compile(r"\s(?:I|IIa|IIb|III)\s[ABC]\s+Continued\s")
+
+
+def _clean_rec_text(body: str) -> str:
+    body = PAGE_BREAK_GRADE_RE.sub(" ", body)
+    glue = [m for m in TITLE_GLUE_RE.finditer(body) if m.start() > 40]
+    if glue and ESC_ROW_VERB_RE.search(body[: glue[-1].start()]) and not re.search(r"\bas follows|following:?$", body[: glue[-1].start()]):
+        body = body[: glue[-1].start()].rstrip(" ,;")
+    return body
+
+
+def _doc_vocab(doc) -> Counter:
+    """How often each word occurs in the document's page text (ligatures "fi" / "fl" are read correctly there)."""
+    vocab = Counter()
+    for page in doc:
+        for w in page.get_text("words"):
+            for part in re.split(r"[-–/]", w[4].lower().strip(".,;:()[]")):
+                if part.isalpha():
+                    vocab[part] += 1
+    return vocab
+
+
+def _repair_words(text: str, vocab: Counter) -> str:
+    """Words split at a ligature or a soft hyphen: "fbi rinolytic" -> "fibrinolytic", "Anti-infal mmatory" ->
+    "Anti-inflammatory", "recom mended" -> "recommended". Two tokens are joined when their letters make (in that
+    order, or for a ligature in another order) a word that occurs in the document clearly more often than the rarer
+    of the two pieces ("recommended" x100 vs "recom" x1; but "into" x30 vs "in" / "to" x5000 stays two words)."""
+    if not vocab or " " not in text:
+        return text
+    anagrams = getattr(vocab, "_anagrams", None)
+    toks = text.split(" ")
+    out, i = [], 0
+    while i < len(toks):
+        a = toks[i]
+        b = toks[i + 1] if i + 1 < len(toks) else ""
+        head, _, a_last = a.rpartition("-") if "-" in a[1:] else ("", "", a)
+        al = a_last.lower()
+        m = re.match(r"([A-Za-z]+)(.*)$", b)
+        if al.isalpha() and m and len(al) + len(m.group(1)) >= 7:
+            bl, rest = m.group(1).lower(), m.group(2)
+            joined = al + bl
+            word = joined if vocab.get(joined, 0) >= 2 else None
+            if word is None:
+                if anagrams is None:
+                    anagrams = {}
+                    for w, n in vocab.items():
+                        if len(w) >= 7:
+                            k = "".join(sorted(w))
+                            if n > vocab.get(anagrams.get(k, ""), 0):
+                                anagrams[k] = w
+                    try:
+                        vocab._anagrams = anagrams
+                    except AttributeError:
+                        pass
+                w = anagrams.get("".join(sorted(joined)))
+                word = w if w and w[0] == joined[0] and vocab[w] >= 2 else None
+            if word and vocab[word] > 2 * min(vocab.get(al, 0), vocab.get(bl, 0)):
+                word = word.capitalize() if a_last[:1].isupper() else word
+                out.append(f"{head}-{word}{rest}" if head else word + rest)
+                i += 2
+                continue
+        out.append(a)
+        i += 1
+    return " ".join(out)
+
+
+def _dual_grade_columns(rows: list[list[str]]):
+    """A table with a Class / Level pair per treatment ("CABG: Class Level | PCI: Class Level"):
+    (header row, [(treatment, class column, level column), ...]) or None."""
+    for i, row in enumerate(rows[:7]):
+        low = [c.lower() for c in row]
+        cors = [j for j, c in enumerate(low) if COR_HEAD_RE.match(c)]
+        loes = [j for j, c in enumerate(low) if LOE_HEAD_RE.match(c)]
+        if len(cors) < 2 or len(cors) != len(loes) or i == 0:
+            continue
+        above = next((r for r in reversed(rows[:i]) if any(r)), [])  # the labels row, above any empty row
+        pairs = []
+        for c, l in zip(cors, loes):
+            label = next((above[j] for j in range(c, l + 1) if j < len(above) and above[j]), "")
+            if not label:
+                return None
+            pairs.append((label, c, l))
+        return i, pairs
+    return None
+
+
+def _dual_rows_to_recs(rows: list[list[str]], dual, title: str, page: int) -> list[dict]:
+    """One recommendation per treatment and row: "CABG: One-vessel CAD — Without proximal LAD stenosis." """
+    head, pairs = dual
+    grade_cols = {j for _, c, l in pairs for j in (c, l)}
+    above = next((r for r in reversed(rows[:head]) if any(r)), [])
+    heading = " ".join(c for c in above if c and c not in {p[0] for p in pairs})
+    title = _join(title, heading) if title else heading
+    recs, sub = [], ""
+    for row in rows[head + 1:]:
+        text = " ".join(c for j, c in enumerate(row) if c and j not in grade_cols).strip()
+        if not text or JUNK_ROW_RE.match(text):
+            continue
+        grades = [(label, _grade(row[c]), _grade(row[l])) for label, c, l in pairs]
+        graded = [(label, c, l) for label, c, l in grades if TABLE_COR_RE.match(c) and TABLE_LOE_RE.match(l)]
+        if not graded:
+            sub = text if len(text) < 250 else sub
+            continue
+        text = _strip_refs(text)
+        for label, c, l in graded:
+            body = f"{label}: {sub} — {text}" if sub else f"{label}: {text}"
+            recs.append({"page": page, "family": "esc", "cor": c, "loe": l, "num": None, "text": body,
+                         "table": title, "sub": sub, "supportive": ""})
+    return recs
+
+
+def _table_rows_to_recs(rows: list[list[str]], title: str, page: int, state: dict, cols=None) -> list[dict]:
+    """Recommendations from one table's rows (cells already cleaned with _cell).
+
+    A row with a grade starts a recommendation ("1. " numbers are taken off and kept). A row without one:
+      - continues the last recommendation when that one has not ended its sentence (a row split by a page break);
+      - in an ACC/AHA table, otherwise holds supportive text ("See Online Data Supplement 1. | The history ...");
+        it is given to the table's recommendations by its 1., 2. numbers, or whole to each when not numbered;
+      - in an ESC table, otherwise is a sub-heading ("Newly detected murmur") kept with the rows under it.
+    `state` carries the last recommendation and sub-heading over to the next table (a table continued on the
+    next page). `cols` (from _grade_columns or _continued_columns) is found here when not given."""
+    cols = cols or _grade_columns(rows)
+    if cols is None:
+        return []
+    head, cor_col, loe_col, family = cols
+    state["cols"] = (head, cor_col, loe_col, family, len(rows[0]) if rows else 0)
+    if not title and head > 0:  # 2017 ACC/AHA: the title is the table's own first row, above COR | LOE
+        title = " ".join(c for row in rows[:head] for c in row if c)
+    title = CONTINUED_RE.sub(" ", TITLE_TAIL_RE.sub("", title or "")).strip()
+    if title and title != state.get("title"):
+        state.update(title=title, sub="")
+    title = state.get("title", "")
+    recs, supportive = [], []
+    head_row = rows[head] if head >= 0 else None
+    cor_zone, loe_zone = _zone(head_row, cor_col), _zone(head_row, loe_col)
+    carry: dict[int, str] = {}
+    for row in rows[head + 1:]:
+        cor = next((g for g in (_grade(row[j]) for j in cor_zone if j < len(row)) if g), "")
+        loe = next((g for g in (_grade(row[j]) for j in loe_zone if j < len(row)) if g), "")
+        graded = bool(TABLE_COR_RE.match(cor) and TABLE_LOE_RE.match(loe))
+        # a row without a grade keeps every cell: "See Online Data Supplement 1." sits in the COR column
+        skip = set(cor_zone) | set(loe_zone) if graded else set()
+        text = " ".join(c for j, c in enumerate(row) if c and j not in skip).strip()
+        text = WATERMARK_LEAD_RE.sub("", text)
+        last = state.get("rec")
+        if graded and not text and last is not None:
+            # two grades in one cell: "... should include intravenous beta blockers. In those with contraindications
+            # ..., a calcium channel blocker is reasonable." The second grade's row has no text of its own; its
+            # recommendation is the last sentence of the row above.
+            parts = re.split(r"(?<=[a-z0-9)\]][.])\s+(?=[A-Z])", last["text"])
+            if len(parts) > 1:
+                last["text"] = " ".join(parts[:-1])
+                rec = {**last, "cor": cor, "loe": loe, "text": parts[-1], "num": None, "supportive": ""}
+                recs.append(rec)
+                state["rec"] = rec
+            continue
+        if not text or JUNK_ROW_RE.match(text):
+            continue
+        if graded:
+            cells = [(j, c) for j, c in enumerate(row) if c and j not in skip]
+            if len(cells) > 1:  # "For prognosis" | "Left main disease ...": remember the category
+                carry = {j: c for j, c in cells[:-1]}
+            elif cells and carry and all(j < cells[0][0] for j in carry):
+                text = " ".join(list(carry.values()) + [text])
+            text = _strip_refs(text)
+            num = REC_NUMBER_RE.match(text)
+            rec = {"page": page, "family": family, "cor": cor, "loe": loe, "num": int(num.group(1)) if num else None,
+                   "text": text[num.end():] if num else text, "table": title, "sub": state.get("sub", ""),
+                   "supportive": ""}
+            recs.append(rec)
+            state["rec"] = rec
+        elif last is not None and not _ends_sentence(last["text"]) and not SUPPLEMENT_RE.match(text):
+            last["text"] = _join(last["text"], text)
+        elif family == "aha" and last is not None:
+            supportive.append(text)
+        elif len(text) < 250:
+            state["sub"] = text
+    if supportive:
+        whole = " ".join(supportive)
+        targets = recs or ([state["rec"]] if state.get("rec") else [])
+        numbered = _split_numbered(SUPPLEMENT_RE.sub("", whole).lstrip(" .0-9,and"))
+        for rec in targets:
+            part = numbered.get(rec["num"]) if numbered and rec["num"] else None
+            rec["supportive"] = _join(rec["supportive"], part or whole)
+    return recs
+
+
+def _title_above(page, bbox) -> str:
+    """An ESC "Recommendation Table 2 — Recommendations for ..." title printed just above the table."""
+    clip = fitz.Rect(bbox[0] - 5, max(0, bbox[1] - 90), bbox[2] + 5, bbox[1] + 1)
+    m = TITLE_ABOVE_RE.search(_cell(page.get_text("text", clip=clip)))
+    return m.group(1).strip() if m else ""
+
+
+def _with_text_column(page, table, rows: list[list[str]], cols) -> list[list[str]]:
+    """Rows of a table the finder read as only its Class / Level columns (the recommendation column has no
+    ruling lines): each row's text is read from the page left of the table, at the row's height, starting at the
+    "Recommendations" header word. Other tables are returned as they are."""
+    head, cor_col, loe_col, _ = cols
+    if any(c for row in rows for j, c in enumerate(row) if j not in (cor_col, loe_col)):
+        return rows
+    try:
+        boxes = [r.bbox for r in table.rows]
+    except Exception:
+        return rows
+    if len(boxes) != len(rows):
+        return rows
+    hy0, hy1 = boxes[head][1], boxes[head][3]
+    x_right = table.bbox[0]
+    starts = [w[0] for w in page.get_text("words")
+              if w[4].lower().startswith("recommendation") and w[2] <= x_right + 1 and w[1] < hy1 and w[3] > hy0]
+    if not starts:
+        return rows
+    x_left = max(starts) - 2
+    out = []
+    for i, row in enumerate(rows):
+        text = "" if i <= head else _cell(page.get_text("text", clip=fitz.Rect(x_left, boxes[i][1], x_right,
+                                                                               boxes[i][3])))
+        out.append([text] + row)
+    # the grade columns moved one to the right
+    return out
+
+
+def _table_recommendations(doc, last_page: int, skip_pages: set[int]) -> list[dict]:
+    """Recommendations read from the recommendation tables of pages 1..last_page (not the skipped ones)."""
+    out, state = [], {}
+    vocab = _doc_vocab(doc)
+    for page_no in range(1, last_page + 1):
+        if page_no in skip_pages:
+            continue
+        page = doc[page_no - 1]
+        if not TABLE_PAGE_RE.search(page.get_text()):
+            continue
+        try:
+            tables = page.find_tables().tables
+        except Exception:
+            continue
+        for t in sorted(tables, key=lambda t: (round(t.bbox[0] / 150), t.bbox[1])):  # column, then top to bottom
+            rows = [[_repair_words(_cell(c), vocab) for c in row] for row in t.extract()]
+            dual = _dual_grade_columns(rows)
+            if dual:
+                title = next((" ".join(c for c in r if c) for r in rows[: dual[0] - 1] if any(r)), "")
+                out.extend(_dual_rows_to_recs(rows, dual, title or _title_above(page, t.bbox), page_no))
+                state.clear()
+                continue
+            cols = _grade_columns(rows)
+            if cols is None:
+                cols = _continued_columns(rows, state)
+                if cols is None:
+                    continue
+                out.extend(_table_rows_to_recs(rows, "", page_no, state, cols))
+                continue
+            wider = _with_text_column(page, t, rows, cols)
+            if wider is not rows:
+                rows, cols = wider, _grade_columns(wider)
+            title_rows = " ".join(" ".join(c for c in r if c) for r in rows[: cols[0]])
+            title = title_rows or _title_above(page, t.bbox)
+            out.extend(_table_rows_to_recs(rows, title, page_no, state, cols))
+    return out
+
+
+def _supportive_sections(stream: str, page_at) -> list[dict]:
+    """ACC/AHA "Recommendation-Specific Supportive Text" sections: {"page", "items": {1: text, 2: text}}."""
+    out = []
+    for m in SUPPORTIVE_RE.finditer(stream):
+        body = stream[m.end(): m.end() + SUPPORTIVE_MAX_CHARS]
+        end = SUPPORTIVE_END_RE.search(body)
+        if end:
+            body = body[: end.start()]
+        items = _split_numbered(body)
+        if items:
+            out.append({"page": page_at(m.start()), "items": items, "used": False})
+    return out
+
+
+def _attach_supportive(recs: list[dict], sections: list[dict]) -> None:
+    """Gives each numbered ACC/AHA table recommendation without supportive text the matching item of the next
+    supportive-text section (same page or up to 2 pages later). A table's rows restart at 1."""
+    groups, cur = [], []
+    for r in recs:
+        if r["family"] != "aha" or not r["num"]:
+            continue
+        if r["num"] == 1 and cur:
+            groups.append(cur)
+            cur = []
+        cur.append(r)
+    if cur:
+        groups.append(cur)
+    for g in groups:
+        if all(r["supportive"] for r in g):
+            continue
+        sec = next((s for s in sections if not s["used"] and g[0]["page"] <= s["page"] <= g[-1]["page"] + 2), None)
+        if sec is None:
+            continue
+        sec["used"] = True
+        for r in g:
+            if not r["supportive"] and r["num"] in sec["items"]:
+                r["supportive"] = sec["items"][r["num"]]
+
+
+def _norm_key(text: str) -> str:
+    """Equal for the same recommendation read twice (letters and digits only, whole text: lettered sub-items
+    share a long first part)."""
+    return re.sub(r"[^a-z0-9]+", "", text.lower())
+
+
+def _overlaps(key: str, keys: list[str], min_ratio: float = 0.85) -> bool:
+    """`key` is the same recommendation as one of `keys` read differently: one holds the other whole (the text
+    rules can catch a sub-heading before a row, or cut its last words), or they are nearly the same text.
+    Two recommendations that only start or end alike ("Triple therapy ... after PCI" / "... after an ACS") are
+    not the same."""
+    for k in keys:
+        if len(k) >= 30 and len(key) >= 30 and (k in key or key in k):
+            return True
+    for k in keys:
+        m = difflib.SequenceMatcher(None, key, k, autojunk=False)
+        if m.real_quick_ratio() >= min_ratio and m.quick_ratio() >= min_ratio and m.ratio() >= min_ratio:
+            return True
+    return False
 
 
 def _repeated_lines(pages: list[list[str]], min_share: float = 0.3) -> set[str]:
@@ -443,11 +926,17 @@ def extract_chunks(pdf: Path, max_chars: int = 1200, overlap_chars: int = 200) -
     labels = _page_labels(pdf, doc)
     summary_pages = {i for i, b in enumerate(pages, start=1) if SUMMARY_PAGE_RE.search(" ".join(b))}
     noise = _repeated_lines(pages)
+    vocab = _doc_vocab(doc)
     doc_text = " ".join(" ".join(b) for b in pages)
+    # some documents (JACC executive summaries) end every section with its own reference list: only the one after
+    # the last recommendation table is the end of the guideline
+    table_pages = [i for i, p in enumerate(doc, start=1) if TABLE_PAGE_RE.search(p.get_text("text"))]
+    last_table_page = max(table_pages, default=0)
 
     chunks: list[dict] = []
     section = ""
     stop = False
+    last_page = len(pages)
     stream = ""              # whole cleaned document, for recommendation extraction
     spans: list[tuple] = []  # (offset in stream, page, section, summary page?)
     for page_no, blocks in enumerate(pages, start=1):
@@ -456,16 +945,18 @@ def extract_chunks(pdf: Path, max_chars: int = 1200, overlap_chars: int = 200) -
         buf = ""
         meta = dict(labels=labels, summary=page_no in summary_pages)
         for block in blocks:
-            if re.sub(r"\d+", "#", block) in noise or len(block) < 3 or _is_noise(block):
+            repeated = re.sub(r"\d+", "#", block) in noise and not KEEP_HEADING_RE.match(block)
+            if repeated or len(block) < 3 or _is_noise(block):
                 continue
             # Everything after the final reference-list heading is references/appendices.
             ref = REFERENCES_START_RE.search(block)
-            if ref and page_no > len(pages) * 0.4:
+            if ref and page_no > len(pages) * 0.4 and page_no >= last_table_page:
                 block = block[: ref.start()].strip()
                 stop = True
+                last_page = page_no
                 if not block:
                     break
-            block = _fix_symbols(block, doc_text)
+            block = _repair_words(_fix_symbols(block, doc_text), vocab)
             m = _is_heading(block)
             if m:
                 section = f"{m.group(1)} {m.group(2)}".strip()
@@ -486,13 +977,50 @@ def extract_chunks(pdf: Path, max_chars: int = 1200, overlap_chars: int = 200) -
         # Chunks never cross pages, so every chunk cites exactly one page.
         if buf:
             chunks.append(_chunk(source, year, page_no, section, buf, pdf, **meta))
+    table_recs = _table_recommendations(doc, last_page, summary_pages)
     doc.close()
     chunks = [c for c in chunks if len(c["text"]) >= 80]
+
+    def page_at(pos):
+        return next((sp[1] for sp in reversed(spans) if sp[0] <= pos), 1)
+
+    def section_of(page):
+        return next((sp[2] for sp in spans if sp[1] == page), "") or next(
+            (sp[2] for sp in reversed(spans) if sp[1] < page), "")
+
+    _attach_supportive(table_recs, _supportive_sections(stream, page_at))
+    esc_tables = bool(ESC_TABLE_HEAD_RE.search(doc_text))
+
     seen = set()
-    for r in _recommendations(stream, spans):
-        if r["text"] in seen:
+    for r in table_recs:
+        body = _clean_rec_text(TRAILING_CITATION_RE.sub("", re.sub(r"\s+", " ", r["text"])).strip())
+        label = f"COR {r['cor']}, LOE {r['loe']}" if r["family"] == "aha" else f"Class {r['cor']}, Level {r['loe']}"
+        key = _norm_key(body)
+        if len(body) < 20 or key in seen:
             continue
-        seen.add(r["text"])
+        seen.add(key)
+        table = " — ".join(x for x in (r["table"], r["sub"]) if x)
+        chunk = {"source": source, "year": year, "page": r["page"], "page_label": labels[r["page"] - 1],
+                 "section": section_of(r["page"]), "file": pdf.name, "kind": "recommendation",
+                 "cor": r["cor"], "loe": r["loe"], "text": f"Recommendation ({label}): {body}"}
+        if table:
+            chunk["table"] = table
+        if r["supportive"]:
+            chunk["supportive"] = re.sub(r"\s+", " ", r["supportive"]).strip()
+        chunks.append(chunk)
+    # The text rules also run on every document: they read the formats that are not tables, and table rows the
+    # table finder missed. A row both read is kept once, from the table (its grade is read cell by cell).
+    table_keys = list(seen)
+    # no ACC/AHA row rule on an ESC document (ESC tables, no COR / LOE header): there it can read the end of one row
+    # and the next section's number ("... I A 8. Preventing ...") as a row
+    is_esc = (bool(re.search(r"\bESC\b|European Society of Cardiology", doc_text[:6000]))
+              and not TABLE_PAGE_AHA_RE.search(doc_text))
+    skip = frozenset({"aha"}) if is_esc else frozenset()
+    for r in _recommendations(stream, spans, skip=skip, esc_tables=esc_tables):
+        key = _norm_key(r["text"].split("): ", 1)[-1])
+        if key in seen or _overlaps(key, table_keys):
+            continue
+        seen.add(key)
         chunks.append({"source": source, "year": year, "page": r["page"],
                        "page_label": labels[r["page"] - 1], "section": r["section"],
                        "file": pdf.name, "kind": "recommendation", "cor": r["cor"], "loe": r["loe"],
