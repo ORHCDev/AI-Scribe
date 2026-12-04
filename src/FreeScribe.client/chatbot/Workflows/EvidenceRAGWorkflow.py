@@ -145,8 +145,11 @@ RULES
   SCORE2): put the estimate and its missing inputs in missing_data.
 - Follow the newest guideline when versions disagree.
 - Do not invent patient details.
-- coverage: one entry for EVERY item of the CHECKLIST, with its exact text: "change" (with the numbers of the
-  suggestions that address it), "no_change", "missing_data", or "no_evidence" (nothing in the evidence).
+- coverage: one entry for EVERY item of the CHECKLIST, by its number (C1, C2, ...): "change" followed by the
+  numbers of the suggestions that address it (e.g. "change 1 3"), "no_change", "missing_data", or
+  "no_evidence" (nothing in the evidence).
+- Keep the reply short: at most 8 suggestions, 5 to_verify, 5 key_evidence and 3 caveats, each one or two
+  sentences in your own words. Never copy whole recommendations; cite them by number instead.
 - When the question asks something narrower (e.g. which trials fit this patient), answer it in direct_answer,
   citing the passages.
 
@@ -156,8 +159,8 @@ Respond ONLY with JSON:
  "to_verify": [{{"text": "dose, interaction or fact to confirm", "cites": []}}],
  "missing_data": ["result or fact needed, and for which recommendation"],
  "in_line": "one short line: what the current plan already does right",
- "coverage": [{{"item": "checklist text", "status": "change", "suggestions": [1], "note": ""}}],
- "key_evidence": [{{"text": "trial or guideline point behind a suggestion, with its result", "cites": [1]}}],
+ "coverage": {{"C1": "change 1", "C2": "no_change", "C3": "missing_data"}},
+ "key_evidence": [{{"text": "one sentence: trial or guideline point behind a suggestion", "cites": [1]}}],
  "caveats": ["population fit, what the library does not cover"]}}
 Suggestions are numbered in the order you list them (first = 1), most important first.
 
@@ -206,6 +209,18 @@ def _merge(groups: list[list[dict]], limit: int) -> list[dict]:
     return out[:limit]
 
 
+def _log_unreadable(step: str, reply: str | None):
+    """Console note on why a step's reply was not used: no reply, or its length and how it ends (a reply cut off
+    mid-way usually means the model's output length limit)."""
+    if not LOG_RETRIEVAL:
+        return
+    if reply is None:
+        print(f"[Evidence Rag] {step}: no reply from the language model")
+    else:
+        tail = " ".join(reply.split())[-80:]
+        print(f"[Evidence Rag] {step}: reply not readable as JSON ({len(reply)} characters, ends: ...{tail})")
+
+
 def _ask(wf_context, key: str, default: str, label: str, **fields) -> str | None:
     """One LLM call with the yaml prompt `key` (or the default) filled with `fields`; None when it fails."""
     try:
@@ -229,6 +244,8 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         reply = _ask(context, "evidence_rag_queries", DEFAULT_QUERY_PROMPT, "planning", user_input=question,
                      patient_context=patient_context or "(no patient context)", max_queries=MAX_QUERIES)
         checklist, queries = checks.parse_plan(reply, MAX_QUERIES)
+        if not queries:
+            _log_unreadable("planning", reply)
         return (checklist if patient_context else []), (queries or [question])
 
     def _search(self, queries: list[str]) -> tuple[list[dict], list[dict], list[dict]]:
@@ -292,6 +309,8 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             blocks.append(text)
         reply = _ask(context, "evidence_rag_conditions", DEFAULT_CONDITIONS_PROMPT, "condition check",
                      patient_context=patient_context, recommendations="\n\n".join(blocks))
+        if checks.parse_json(reply) is None:
+            _log_unreadable("condition check", reply)
         return checks.rec_statuses(reply, numbers, patient_context)
 
     @staticmethod
@@ -393,14 +412,21 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         else:
             convo_history = resolved_input
         fields = dict(user_input=convo_history, patient_context=patient_context or "(no patient context)",
-                      checklist="\n".join(f"- {c['text']} ({c['type']})" for c in checklist) or "(none)",
+                      checklist="\n".join(f"C{i}. {c['text']} ({c['type']})" for i, c in enumerate(checklist, 1))
+                      or "(none)",
                       context=evidence_text)
-        answer = checks.parse_answer(_ask(context, "evidence_rag_answer", DEFAULT_ANSWER_PROMPT, "answer", **fields))
+        reply = _ask(context, "evidence_rag_answer", DEFAULT_ANSWER_PROMPT, "answer", **fields)
+        answer = checks.parse_answer(reply)
         if answer is None:  # one retry for a reply that is not JSON
-            answer = checks.parse_answer(_ask(context, "evidence_rag_answer", DEFAULT_ANSWER_PROMPT, "answer", **fields))
+            _log_unreadable("answer", reply)
+            reply = _ask(context, "evidence_rag_answer", DEFAULT_ANSWER_PROMPT, "answer", **fields)
+            answer = checks.parse_answer(reply)
         if answer is None:
-            return WorkflowResult(response="No verified answer could be produced (the model's reply could not be "
-                                           "read). Please ask again.", sources=[], metadata={"queries": queries})
+            _log_unreadable("answer (retry)", reply)
+            why = ("the language model could not be reached; is it running?" if reply is None
+                   else "the model's reply could not be read")
+            return WorkflowResult(response=f"No verified answer could be produced ({why}). Please ask again.",
+                                  sources=[], metadata={"queries": queries})
 
         answer, removed = checks.check_answer(answer, passages, eligible, patient_context)
         answer, not_verified = self._verify(answer, passages, patient_context, context)

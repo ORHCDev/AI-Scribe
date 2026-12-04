@@ -151,3 +151,29 @@ def test_coverage_points_to_the_number_shown_after_removals():
     answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
     md = checks.render(answer, PASSAGES, [{"type": "result", "text": "LVEF improved from 30% to 55%"}], len(removed))
     assert "1. Continue GDMT" in md and "change suggested #1" in md
+
+
+def test_reply_cut_off_by_the_length_limit_keeps_its_complete_part():
+    cut = ('{"suggestions": [{"action": "Continue GDMT", "addresses": "LVEF improved", "cites": [1]}], '
+           '"coverage": {"C1": "change 1", "C2": "no_change"}, "key_evidence": [{"text": "Recommendation (COR')
+    answer = checks.parse_answer(cut)
+    assert answer is not None and answer["suggestions"][0]["action"] == "Continue GDMT"
+    assert answer["key_evidence"] == []
+    # an escaped quote inside a string does not end it; the cut-off {"y": ...} is dropped
+    assert (checks.parse_json(r'{"a": "say \"hi\" }", "b": [1, 2], "c": [{"x": 1}, {"y": "z')
+            == {"a": 'say "hi" }', "b": [1, 2], "c": [{"x": 1}]})
+    assert checks.parse_json("no json at all") is None
+
+
+def test_compact_coverage_by_checklist_number():
+    answer = checks.parse_answer(answer_json(coverage={"C1": "change 1", "C2": "no_change", "C3": "missing_data"}))
+    answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
+    checklist = [{"type": "result", "text": "LVEF improved from 30% to 55%"},
+                 {"type": "medication", "text": "Apixaban 5 mg twice daily"},
+                 {"type": "symptom", "text": "dizzy on standing"},
+                 {"type": "medication", "text": "Ivabradine 5 mg daily"}]
+    md = checks.render(answer, PASSAGES, checklist, len(removed))
+    assert "LVEF improved from 30% to 55% (result): change suggested #1" in md
+    assert "Apixaban 5 mg twice daily (medication): no change" in md
+    assert "dizzy on standing (symptom): needs data" in md
+    assert "Ivabradine 5 mg daily (medication): not addressed" in md

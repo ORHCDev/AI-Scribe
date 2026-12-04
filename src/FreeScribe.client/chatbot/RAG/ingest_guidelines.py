@@ -103,6 +103,11 @@ REC_VERB_RE = re.compile(
     r"recommend|\bshould\b|reasonable|considered|indicated|useful|beneficial|effective|preferred|harmful"
     r"|\bmay be\b|\bcan be\b|appropriate|warranted|advised|encouraged|\bmust\b|\bnot\b|\bavoid", re.IGNORECASE)
 MAX_REC_CHARS = 700
+# Reference numbers after a recommendation's last sentence, with an optional footnote mark: ".495", ".*1–23",
+# "(see Table 10)91,92,162", ".S2.1-1–S2.1-14". Only after a bracket or after a period that follows a non-digit,
+# so a number such as "2.5" at the end is kept.
+TRAILING_CITATION_RE = re.compile(
+    r"(?:(?<=\D\.)|(?<=\)))\s*[*†‡]?\s*[a-d]?\s*(?:S?\d{1,4}(?:\.\d{1,3})*(?:[-–]S?\d{1,4}(?:\.\d{1,3})*)?\s*[,–-]?\s*)+$")
 
 
 def _last_sentences(body: str, limit: int = MAX_REC_CHARS) -> str:
@@ -337,6 +342,7 @@ def _recommendations(stream: str, spans: list[tuple]) -> list[dict]:
         if loose_layout:
             body = _last_sentences(body)
         _, page, section, summary = meta_at(pos)
+        body = TRAILING_CITATION_RE.sub("", body)
         if summary or len(body) < 40 or (loose_layout and not REC_VERB_RE.search(body)):
             return
         recs.append({"page": page, "section": section, "cor": cor, "loe": loe,

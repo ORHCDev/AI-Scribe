@@ -21,14 +21,53 @@ COVERAGE_STATUSES = ("change", "no_change", "missing_data", "no_evidence")
 
 
 def parse_json(text: str) -> dict | None:
-    """The first JSON object in an LLM reply (code fences allowed); None when there is none."""
+    """The first JSON object in an LLM reply (code fences allowed); None when there is none. A reply cut off
+    before its end (the model's output length limit) is repaired: everything up to the last complete element
+    is kept and the open brackets are closed."""
     cleaned = (text or "").replace("```json", "").replace("```", "").strip()
     match = re.search(r"\{.*\}", cleaned, re.DOTALL)
     try:
         data = json.loads(match.group(0) if match else cleaned)
     except (ValueError, AttributeError):
-        return None
+        data = _repair_truncated(cleaned)
     return data if isinstance(data, dict) else None
+
+
+def _repair_truncated(text: str) -> dict | None:
+    """The longest prefix of a cut-off JSON object that ends after a complete object or list, with its open
+    brackets closed; None when there is none."""
+    start = text.find("{")
+    if start == -1:
+        return None
+    text = text[start:]
+    stack, in_string, escape, cuts = [], False, False, []
+    for i, ch in enumerate(text):
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            stack.append(ch)
+        elif ch in "}]":
+            if not stack:
+                break
+            stack.pop()
+            cuts.append((i, tuple(stack)))
+    for i, open_ in reversed(cuts[-300:]):
+        closers = "".join("}" if b == "{" else "]" for b in reversed(open_))
+        try:
+            data = json.loads(text[: i + 1] + closers)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
 
 
 def _one_line(x) -> str:
@@ -157,12 +196,24 @@ def parse_answer(text: str) -> dict | None:
     for i, s in enumerate(suggestions, 1):
         s["id"] = i
     coverage = []
-    for x in data.get("coverage") or []:
-        if isinstance(x, dict) and _one_line(x.get("item")):
-            status = _one_line(x.get("status")).lower()
-            coverage.append({"item": _one_line(x.get("item")),
+    raw = data.get("coverage") or []
+    if isinstance(raw, dict):  # compact form: {"C1": "no_change", "C2": "change 1 3", ...}
+        for key, value in raw.items():
+            m = re.fullmatch(r"\s*C?\s*(\d+)\s*", str(key), re.IGNORECASE)
+            words = _one_line(value).lower().replace(",", " ").split()
+            if not m or not words:
+                continue
+            status = words[0]
+            coverage.append({"item": "", "index": int(m.group(1)),
                              "status": status if status in COVERAGE_STATUSES else "no_evidence",
-                             "suggestions": _cites(x.get("suggestions") or []), "note": _one_line(x.get("note"))})
+                             "suggestions": _cites([w.lstrip("#") for w in words[1:]]), "note": ""})
+    else:
+        for x in raw:
+            if isinstance(x, dict) and _one_line(x.get("item")):
+                status = _one_line(x.get("status")).lower()
+                coverage.append({"item": _one_line(x.get("item")), "index": None,
+                                 "status": status if status in COVERAGE_STATUSES else "no_evidence",
+                                 "suggestions": _cites(x.get("suggestions") or []), "note": _one_line(x.get("note"))})
     return {
         "direct_answer": {"text": _one_line(data.get("direct_answer")), "cites": _cites(data.get("direct_answer_cites") or [])},
         "suggestions": suggestions,
@@ -352,12 +403,13 @@ def render(answer: dict, passages: dict[int, dict], checklist: list[dict], remov
         parts.append("### Missing data\n" + "\n".join(f"- {x}" for x in answer["missing_data"]))
     if answer["in_line"]:
         parts.append("### Already in line with the current plan\n" + answer["in_line"])
-    coverage = {c["item"].lower(): c for c in answer["coverage"]}
+    by_text = {c["item"].lower(): c for c in answer["coverage"] if c["item"]}
+    by_index = {c["index"]: c for c in answer["coverage"] if c.get("index")}
     shown = {s["id"]: i for i, s in enumerate(answer["suggestions"], 1)}  # suggestion id -> number shown
     if checklist:
         lines = []
-        for item in checklist:
-            c = coverage.get(item["text"].lower())
+        for i, item in enumerate(checklist, 1):
+            c = by_index.get(i) or by_text.get(item["text"].lower())
             status = _COVERAGE_LABEL[c["status"]] if c else "not addressed"
             refs = "".join(f" #{shown[i]}" for i in (c or {}).get("suggestions") or [] if i in shown)
             note = f" - {c['note']}" if c and c.get("note") else ""
