@@ -195,3 +195,89 @@ def test_compact_conditions_and_category_names():
     # a category name is not a condition: [1] is eligible, [2] has no real condition and stays unknown
     assert s[1]["status"] == checks.ELIGIBLE and len(s[1]["conditions"]) == 1
     assert s[2]["status"] == checks.UNKNOWN
+
+
+TRIAL_PASSAGES = {
+    1: {"source": "RCT CASTLE AF for AF and CHF 2018", "year": 2018, "page": 417, "doc_type": "study",
+        "text": "Patients with symptomatic paroxysmal or persistent AF, LVEF of 35% or less and an ICD were "
+                "randomly assigned to catheter ablation or medical therapy."},
+    2: {"source": "RCT CASTLE AF for AF and CHF 2018", "year": 2018, "page": 420, "doc_type": "study",
+        "text": "The primary end point occurred in 28.5% of the ablation group and 44.6% of the medical-therapy group."},
+    3: {"source": "RCT COAPT for MR 2018", "year": 2018, "page": 1, "doc_type": "study",
+        "text": "Patients with heart failure and moderate-to-severe or severe secondary mitral regurgitation."},
+}
+TRIAL_CANDIDATES = {1: {"source": "RCT CASTLE AF for AF and CHF 2018", "passages": [1, 2]},
+                    2: {"source": "RCT COAPT for MR 2018", "passages": [3]}}
+
+
+def test_trials_keep_own_citations_and_add_what_to_confirm():
+    reply = json.dumps({"trials": [
+        {"n": 1, "name": "CASTLE-AF", "what": "Ablation vs drugs in AF with LVEF 35% or less; 28.5% vs 44.6%.",
+         "why_fit": "The patient has paroxysmal atrial fibrillation.", "cites": [1, 2]},
+        {"n": 2, "name": "COAPT", "what": "TEER for secondary MR.", "why_fit": "MR", "cites": [1]},  # not its paper
+        {"n": 9, "name": "Invented", "what": "x", "why_fit": "y", "cites": [1]},
+        {"n": 1, "name": "CASTLE-AF", "what": "x", "why_fit": "y", "cites": [1]}]})
+    trials, removed = checks.check_trials(checks.parse_trials(reply), TRIAL_CANDIDATES, TRIAL_PASSAGES, LETTER,
+                                          {1: ["an ICD"]})
+    assert [t["name"] for t in trials] == ["CASTLE-AF"] and trials[0]["confirm"] == "an ICD"
+    # COAPT citing a CASTLE-AF passage: taken as CASTLE-AF (from its citation), already listed; the invented
+    # trial too; a citation mixing two trials is not from one trial
+    assert sum("listed twice" in r for r in removed) == 3
+
+
+def test_trial_name_must_match_the_paper_it_cites():
+    reply = json.dumps({"trials": [{"n": 2, "name": "PARTNER", "what": "x", "why_fit": "y", "cites": [3]},
+                                   {"n": 1, "name": "CASTLE AF", "what": "x", "why_fit": "y", "cites": [1, 3]}]})
+    trials, removed = checks.check_trials(checks.parse_trials(reply), TRIAL_CANDIDATES, TRIAL_PASSAGES, LETTER, {})
+    assert trials == [] and any("name does not match" in r for r in removed)
+    assert any("not from this trial" in r for r in removed)
+
+
+def test_trial_numbers_must_be_in_its_paper_or_the_letter():
+    reply = json.dumps({"trials": [{"n": 1, "name": "CASTLE-AF", "what": "Mortality fell by 38%.", "why_fit": "AF",
+                                    "cites": [1, 2]}]})
+    trials, removed = checks.check_trials(checks.parse_trials(reply), TRIAL_CANDIDATES, TRIAL_PASSAGES, LETTER, {})
+    assert trials == [] and any("38" in r for r in removed)
+
+
+def test_trial_render_and_verification():
+    reply = json.dumps({"trials": [{"n": 1, "name": "CASTLE-AF", "what": "Ablation vs drugs [2].",
+                                    "why_fit": "Paroxysmal atrial fibrillation.", "cites": [1]}]})
+    trials, _ = checks.check_trials(checks.parse_trials(reply), TRIAL_CANDIDATES, TRIAL_PASSAGES, LETTER,
+                                    {1: ["LVEF 35% or less"]})
+    kept, removed = checks.apply_trial_verification(trials, json.dumps({"results": [
+        {"id": "T1", "supported": True, "fits_patient": True}]}))
+    assert len(kept) == 1 and not removed
+    md, sources = checks.render_trials(kept, TRIAL_PASSAGES)
+    assert ("1. CASTLE-AF [1]\n   What: Ablation vs drugs [2].\n   Why it fits: Paroxysmal atrial fibrillation.\n"
+            "   To confirm: LVEF 35% or less") in md
+    assert "not a fit" not in md
+    assert [s["source_type"] for s in sources] == ["study", "study"]
+    assert checks.apply_trial_verification(trials, None)[0] == []
+
+
+def test_trial_criteria_sign_is_set_by_code():
+    conds = checks.criteria_as_conditions([
+        ["LVEF 35% or less", "inclusion", "yes", "LVEF improved from 30% to 55%"],
+        ["acute pulmonary edema", "exclusion", "no", "Lungs clear"],
+        ["prior stroke", "exclusion", "yes", "stroke in 2020"],
+        ["NYHA class II to IV", "inclusion", "unknown", ""],
+        ["bad row", "maybe", "yes", ""]])
+    assert [(c["condition"], c["status"]) for c in conds] == [
+        ("LVEF 35% or less", "met"), ("no acute pulmonary edema", "met"),
+        ("has prior stroke (exclusion)", "not_met"), ("NYHA class II to IV", "unknown")]
+
+
+def test_trial_is_taken_from_its_citations_when_numbered_by_order():
+    reply = json.dumps({"trials": [{"n": 1, "name": "COAPT", "what": "TEER for secondary MR.", "why_fit": "MR",
+                                    "cites": [3]}]})
+    trials, removed = checks.check_trials(checks.parse_trials(reply), TRIAL_CANDIDATES, TRIAL_PASSAGES, LETTER, {})
+    assert [t["source"] for t in trials] == ["RCT COAPT for MR 2018"] and not removed
+
+
+def test_trial_not_fit_reason_that_did_not_hold_is_left_to_the_doctor():
+    passages = {1: {"source": "RCT CASTLE AF", "text": "NYHA class II to IV", "page": 2, "year": 2018, "doc_type": "study"}}
+    undecided = [{"name": "RCT CASTLE AF", "condition": "NYHA class II to IV", "cites": [1]}]
+    md, sources = checks.render_trials([], passages, undecided)
+    assert "### Not decided, check by hand\n- RCT CASTLE AF: the letter does not settle NYHA class II to IV [1]" in md
+    assert len(sources) == 1

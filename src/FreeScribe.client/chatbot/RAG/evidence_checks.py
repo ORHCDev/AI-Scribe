@@ -417,3 +417,151 @@ def render(answer: dict, passages: dict[int, dict]) -> tuple[str, list[dict]]:
         parts.append("### Already in line with the current plan\n" + renumber(answer["in_line"]))
     sources = [source_entry(m, passages[n]) for n, m in sorted(shown.items(), key=lambda x: x[1])]
     return "\n\n".join(parts), sources
+
+
+# ── Trials that may fit the patient ────────────────────────────────────────────────────────────────────────
+def parse_trials(text: str) -> list[dict] | None:
+    """[{"n", "name", "what", "why_fit", "cites"}] from the trial answer; None when the reply is not JSON."""
+    data = parse_json(text)
+    if data is None:
+        return None
+    out = []
+    for x in data.get("trials") or []:
+        if not isinstance(x, dict):
+            continue
+        n = _cites(x.get("n"))
+        item = {"n": n[0] if n else None, "name": _one_line(x.get("name")), "what": _one_line(x.get("what")),
+                "why_fit": _one_line(x.get("why_fit")), "cites": _cites(x.get("cites") or []), "confirm": ""}
+        if item["n"] is not None and item["name"]:
+            out.append(item)
+    return out
+
+
+def criteria_as_conditions(criteria: list) -> list[dict]:
+    """Trial enrolment criteria [criterion, inclusion / exclusion, yes / no / unknown, evidence] as conditions the
+    patient must meet: an inclusion criterion the patient has is met, one he does not have is not met; an exclusion
+    criterion the patient has is not met (shown as "has <criterion>"), one he does not have is met. The sign is set
+    here, not by the LLM rewriting exclusions as negations (it got those backwards)."""
+    out = []
+    for c in criteria:
+        if isinstance(c, dict):
+            c = [c.get("criterion"), c.get("type"), c.get("has"), c.get("evidence")]
+        if not isinstance(c, list) or len(c) < 3:
+            continue
+        name, kind, has = _one_line(c[0]), _one_line(c[1]).lower(), _one_line(c[2]).lower()
+        evidence = _one_line(c[3]) if len(c) > 3 else ""
+        if not name or kind not in ("inclusion", "exclusion"):
+            continue
+        if has not in ("yes", "no"):
+            status = "unknown"
+        elif kind == "inclusion":
+            status = "met" if has == "yes" else "not_met"
+        else:
+            status = "not_met" if has == "yes" else "met"
+        label = name if kind == "inclusion" else (f"has {name} (exclusion)" if has == "yes" else f"no {name}")
+        out.append({"condition": label, "status": status, "evidence": evidence})
+    return out
+
+
+def _name_matches(name: str, source: str, texts: list[str]) -> bool:
+    """The trial's name (e.g. "CASTLE-AF") is in its document title or its cited passages, ignoring case,
+    spaces and hyphens."""
+    def squash(s):
+        return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+    words = [squash(w) for w in re.split(r"[\s/]+", name) if len(squash(w)) >= 3]
+    hay = squash(source + " " + " ".join(texts))
+    return bool(words) and all(w in hay for w in words[:2])
+
+
+def check_trials(trials: list[dict], candidates: dict[int, dict], passages: dict[int, dict], letter: str,
+                 unconfirmed: dict[int, list[str]]) -> tuple[list[dict], list[str]]:
+    """Trials kept only when: `n` is a candidate trial not excluded by the eligibility check, every citation is a
+    passage of that same trial, and every number in what / why is in its cited passages or the letter. The
+    criteria the letter does not confirm are added to "confirm" by code."""
+    kept, removed, seen = [], [], set()
+    by_source = {c["source"]: n for n, c in candidates.items()}
+    for t in trials:
+        # the trial is the one its citations come from (the LLM sometimes numbers trials by its own order)
+        cited = {passages[p]["source"] for p in t["cites"] if p in passages}
+        if len(cited) == 1 and next(iter(cited)) in by_source:
+            t["n"] = by_source[next(iter(cited))]
+        c = candidates.get(t["n"])
+        why = ""
+        if c is None:
+            why = "not one of the trials checked against the patient"
+        elif t["n"] in seen:
+            why = "listed twice"
+        else:
+            t["cites"] = t["cites"] or c["passages"]
+            if any(p not in passages or passages[p]["source"] != c["source"] for p in t["cites"]):
+                why = "cites a passage that is not from this trial"
+            elif not _name_matches(t["name"], c["source"], [passages[p]["text"] for p in t["cites"]]):
+                why = f"the name does not match the trial it cites ({c['source']})"
+            else:
+                bad = unsupported_numbers(f"{t['what']} {t['why_fit']}",
+                                          [letter] + [passage_text(passages[p]) for p in t["cites"]])
+                why = f"numbers not in its sources: {', '.join(sorted(bad))}" if bad else ""
+        if why:
+            removed.append(f"trial '{t['name'][:40]}': {why}")
+            continue
+        seen.add(t["n"])
+        t["source"] = c["source"]
+        todo = unconfirmed.get(t["n"]) or []
+        t["confirm"] = "; ".join(todo)
+        kept.append(t)
+    return kept, removed
+
+
+def trial_statements(trials: list[dict]) -> list[dict]:
+    """The trials for the LLM verification (T1..)."""
+    return [{"id": f"T{i}", "text": f"Trial {t['name']}: {t['what']} Fits the patient because: {t['why_fit']}",
+             "cites": t["cites"]} for i, t in enumerate(trials, 1)]
+
+
+def apply_trial_verification(trials: list[dict], text: str | None) -> tuple[list[dict], list[str]]:
+    verdicts = {str(r.get("id", "")).strip().upper(): r for r in (parse_json(text) or {}).get("results") or []
+                if isinstance(r, dict)}
+    kept, removed = [], []
+    for i, t in enumerate(trials, 1):
+        v = verdicts.get(f"T{i}")
+        if v and v.get("supported") is True and v.get("fits_patient", True) is True:
+            kept.append(t)
+        else:
+            removed.append(f"trial '{t['name'][:40]}': {_one_line((v or {}).get('reason')) or 'not verified'}")
+    return kept, removed
+
+
+def render_trials(trials: list[dict], passages: dict[int, dict],
+                  undecided: list[dict] | None = None) -> tuple[str, list[dict]]:
+    """### Trials that may fit this patient: "1. Name [1]" with What / Why it fits / To confirm, then the
+    trials whose "not a fit" reason did not hold up on checking (the doctor decides). Trials found not to fit
+    are not shown."""
+    shown = {}
+
+    def cite(cs):
+        out = ""
+        for c in cs:
+            if c in passages:
+                shown.setdefault(c, len(shown) + 1)
+                out += f"[{shown[c]}]"
+        return f" {out}" if out else ""
+
+    def renumber(text):
+        return _CITE_RE.sub(lambda m: cite(_cites(re.split(r"[,–-]", m.group(0).strip("[] ")))).strip(), text).strip()
+
+    lines = []
+    for i, t in enumerate(trials, 1):
+        lines.append(f"{i}. {t['name']}{cite(t['cites'])}")
+        if t["what"]:
+            lines.append(f"   What: {renumber(t['what'])}")
+        if t["why_fit"]:
+            lines.append(f"   Why it fits: {renumber(t['why_fit'])}")
+        if t["confirm"]:
+            lines.append(f"   To confirm: {t['confirm']}")
+    parts = ["### Trials that may fit this patient\n" + ("\n".join(lines) if lines else
+                                                          "No trial in the library could be matched to this patient.")]
+    if undecided:
+        parts.append("### Not decided, check by hand\n" + "\n".join(
+            f"- {x['name']}: the letter does not settle {x['condition']}{cite(x['cites'][:1])}" for x in undecided))
+    sources = [source_entry(m, passages[n]) for n, m in sorted(shown.items(), key=lambda x: x[1])]
+    return "\n\n".join(parts), sources

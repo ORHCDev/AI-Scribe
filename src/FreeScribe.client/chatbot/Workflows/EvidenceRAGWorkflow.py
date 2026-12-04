@@ -57,6 +57,26 @@ DEFINITION_CHARS, VERIFY_PASSAGE_CHARS = 1500, 1500
 # suggestions are the answer, so a separate direct answer is not shown
 GENERAL_QUESTION_RE = re.compile(r"recommendations?\b.*\b(?:this|the) patient|next steps?|what should (?:i|we) do",
                                  re.IGNORECASE)
+# Trial questions ("Which trials fit this patient?") get the trial mode: trials that may fit, each with what it
+# tested and why it fits, after its enrolment criteria are checked against the letter.
+TRIAL_QUESTION_RE = re.compile(r"\b(?:trials?|rcts?)\b|\bstud(?:y|ies)\b", re.IGNORECASE)
+# Trials checked against the patient per question, passages per query when looking for them, and passages of
+# each trial's own paper given to the checks (its enrolment criteria, its summary, the passage that matched)
+MAX_TRIALS, TRIAL_HITS_PER_QUERY, TRIAL_PASSAGE_CANDIDATES = 6, 6, 15
+TRIAL_SEARCH_CANDIDATES = 15  # vector candidates per trial query: MedCPT reranks each, so this sets the time
+# Trial papers are written differently from guideline queries ("patients were randomly assigned..."), so trial
+# mode also asks "randomized trial of patients with <item>" for the letter's items (measured on 3 letters: MedCPT
+# scores went from about -15..0 to +5..+15, and 2 to 5 more trials were found). Up to this many items:
+MAX_TRIAL_ITEM_QUERIES = 10
+# Trials whose best passage scores below this are not checked (trial scores run lower than guideline scores)
+TRIAL_MIN_SCORE = -3.0
+TRIAL_CRITERIA_QUERY = "patients were eligible if inclusion criteria exclusion criteria enrolled"
+TRIAL_SUMMARY_QUERY = "patients were randomly assigned compared with primary end point results conclusions"
+# A study document counts as a trial (not a review or an old guideline filed as a study) when at least this many
+# of its passages describe random assignment
+TRIAL_MIN_RANDOM_PASSAGES = 2
+_RANDOM_RE = re.compile(r"\brandom(?:ly assigned|ly allocated|ized|ised|ization|isation)\b", re.IGNORECASE)
+_TRIAL_SOURCES = None  # filled on first use from the index
 # Print each run's queries and retrieved passages (source, page, kind, score; no passage text) to the console
 LOG_RETRIEVAL = True
 
@@ -123,7 +143,8 @@ the one condition is "symptoms directly attributable to sinus node dysfunction",
 indicated". Use the definitions given to know what a term such as "very high risk" requires. For each
 condition give its status:
 - "met": the letter states it. Copy the exact words of the letter that show it into "evidence".
-- "not_met": the letter states the opposite. Copy the exact words of the letter into "evidence".
+- "not_met": the letter states the opposite of this same condition (e.g. "LVEF 55%" against "LVEF 35% or
+  less"). Copy the exact words of the letter into "evidence". Words about something else are not a reason.
 - "unknown": the letter does not say (evidence ""). Never infer from what is usual, likely or typical.
 Name each condition as the recommendation states it, in a few words (e.g. "LVEF 40% or less", "eGFR above
 30"), never a category name such as "risk category". Each evidence is the shortest exact quote that shows it.
@@ -206,9 +227,91 @@ For each statement give:
   - the cited recommendation or trial is for a population the letter shows the patient is not in (e.g. a
     trial of LVEF 35% or less when the patient's LVEF is 55%).
   Otherwise true. A suggestion to evaluate, test or confirm something the letter leaves open fits the patient.
+  For a trial (id T1, T2, ...), fits_patient is only whether the patient matches the trial's population;
+  already receiving the trial's treatment does not make it false.
 - "reason": a few words when either is false.
 
 Respond ONLY with JSON: {{"results": [{{"id": "S1", "supported": true, "fits_patient": true, "reason": ""}}]}}"""
+
+
+DEFAULT_TRIAL_CRITERIA_PROMPT = """\
+You check whether a patient could have been enrolled in randomized trials. You only read; you do not advise.
+
+PATIENT LETTER
+{patient_context}
+
+TRIALS (each with passages from its own paper)
+{trials}
+
+For each trial, list its main enrolment criteria exactly as its passages state them, each marked "inclusion"
+(patients had to have it, e.g. "LVEF 35% or less") or "exclusion" (patients with it were left out, e.g. "acute
+pulmonary edema"). Only criteria written in the passages; an empty list when they give none. For each, say
+whether the letter shows the patient HAS it:
+- "yes": the letter states the patient has it; a value inside the criterion's range counts (e.g. "NYHA 2" for
+  "NYHA class II to IV", "LVEF 25%" for "LVEF 35% or less"). Copy the exact words of the letter into "evidence".
+- "no": the letter states the patient does not have it (about this same thing, e.g. "LVEF 55%" against "LVEF
+  35% or less"). Copy the exact words of the letter into "evidence". Words about something else are no reason.
+- "unknown": the letter does not say (evidence ""). Never infer from what is usual, likely or typical.
+A patient taking a drug has an indication for it: "indication for a statin" is "yes" when the letter lists a
+statin (quote it).
+Each criterion in a few words; each evidence the shortest exact quote that shows it.
+
+Respond ONLY with JSON, one [criterion, inclusion or exclusion, yes / no / unknown, evidence] list per criterion:
+{{"trials": [{{"n": 1, "criteria": [["LVEF 35% or less", "inclusion", "yes", "LVEF is 25%"], ["acute pulmonary edema", "exclusion", "unknown", ""]]}}]}}"""
+
+
+DEFAULT_TRIAL_ANSWER_PROMPT = """\
+You help a clinician see which randomized trials enrolled patients like this one. Read the question, the
+patient's letter and the trials; your task and the reply format are at the end.
+
+USER QUESTION
+"{user_input}"
+
+PATIENT CONTEXT
+{patient_context}
+
+TRIALS (each with its enrolment criteria checked against the letter, and passages from its own paper)
+{trials}
+
+YOUR TASK
+For each trial above write:
+- name: the trial's short name (e.g. "CASTLE-AF").
+- what: one or two sentences from its passages - who was enrolled, what was compared, the main result.
+- why_fit: the inclusion criteria (what the trial required, e.g. its disease and LVEF) the letter shows the
+  patient meets, with the letter's facts; not the exclusions the patient happens not to have.
+Use ONLY the passages and the letter; copy every number from them. Cite only that trial's passages, by their
+numbers. List the trials most relevant to the patient first; leave a trial out only when its passages do not
+say what it tested.
+
+Respond ONLY with this JSON, no other text:
+{{"trials": [{{"n": 1, "name": "", "what": "", "why_fit": "", "cites": [1]}}]}}
+"n" is the number after TRIAL; "cites" are passage numbers in brackets from that same trial.
+"""
+
+DEFAULT_TRIAL_VERIFY_PROMPT = """\
+You check statements about whether a patient matches randomized trials. You do not add anything.
+
+PATIENT LETTER
+{patient_context}
+
+STATEMENTS (each with passages from the trial's own paper)
+{statements}
+
+For each statement give:
+- For a trial said to fit (id T1, T2, ...):
+  "supported": true only if what it says about the trial is in its passages (a faithful paraphrase is fine).
+  "fits_patient": false if the letter shows the patient is outside the trial's enrolled population: a
+  required criterion the letter shows is not the case (use the latest value: e.g. LVEF now 55% when the trial
+  required 35% or less), or an exclusion the patient has (e.g. a trial of people without heart disease or
+  without an indication for a statin, when the patient has heart failure or takes a statin). The patient
+  already receiving the trial's treatment does not by itself matter.
+- For a trial said not to fit (id X1, X2, ...): "supported": true only if the letter's words really show the
+  patient does not meet that criterion; a value inside the criterion's range is not a reason (e.g. "NYHA 2"
+  does not contradict "NYHA class II to IV"), nor are words about something else. "fits_patient": true.
+- "reason": a few words when either is false.
+
+Respond ONLY with JSON: {{"results": [{{"id": "T1", "supported": true, "fits_patient": true, "reason": ""}}]}}"""
+
 
 
 def _merge(groups: list[list[dict]], limit: int) -> list[dict]:
@@ -399,6 +502,161 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
                          patient_context=patient_context or "(no patient context)", statements="\n\n".join(blocks))
         return checks.apply_verification(answer, reply)
 
+    @staticmethod
+    def _trial_sources() -> set[str]:
+        """Study documents that are trials: enough of their passages describe random assignment."""
+        global _TRIAL_SOURCES
+        if _TRIAL_SOURCES is None:
+            from chatbot.RAG.guideline_search import _index
+            counts = {}
+            for c in _index().chunks:
+                if c.get("doc_type") == "study" and _RANDOM_RE.search(c.get("text") or ""):
+                    counts[c["source"]] = counts.get(c["source"], 0) + 1
+            _TRIAL_SOURCES = {s for s, k in counts.items() if k >= TRIAL_MIN_RANDOM_PASSAGES}
+        return _TRIAL_SOURCES
+
+    def _find_trials(self, queries: list[str]) -> list[dict]:
+        """[{"source", "passages": [passage dicts]}] for up to MAX_TRIALS trials, best match first: the passages
+        that matched the queries, plus each trial's enrolment criteria and summary from its own paper."""
+        from chatbot.RAG.rag_models import get_local_search
+        search, trials = get_local_search(), self._trial_sources()
+        best = {}
+        for q in queries:
+            for h in retrieve_guideline_passages(search, q, top_k=TRIAL_HITS_PER_QUERY, doc_type="study",
+                                                 candidates=TRIAL_SEARCH_CANDIDATES, per_source_cap=1):
+                if h["source"] in trials and h.get("rerank_score", 0.0) >= TRIAL_MIN_SCORE:
+                    if h["rerank_score"] > best.get(h["source"], {}).get("rerank_score", float("-inf")):
+                        best[h["source"]] = h
+        ranked = sorted(best.values(), key=lambda h: h["rerank_score"], reverse=True)[:MAX_TRIALS]
+        out = []
+        for hit in ranked:
+            found = {hit["id"]: hit}
+            for q, k in ((TRIAL_CRITERIA_QUERY, 2), (TRIAL_SUMMARY_QUERY, 1)):
+                for h in retrieve_guideline_passages(search, q, top_k=k, source=hit["source"], doc_type="study",
+                                                     candidates=TRIAL_PASSAGE_CANDIDATES, per_source_cap=k):
+                    if h["source"] == hit["source"]:
+                        found.setdefault(h["id"], h)
+            out.append({"source": hit["source"], "passages": list(found.values())})
+        return out
+
+    def _run_trials(self, question: str, patient_context: str, queries: list[str], context: WorkflowContext,
+                    times: dict, lap) -> WorkflowResult:
+        """Trial mode: trials that may fit, their enrolment criteria checked against the letter (as for
+        recommendations: a quote the letter really contains), then what each tested and why it fits."""
+        found = self._find_trials(queries)
+        lap("trial search (local models)")
+        if not found:
+            return WorkflowResult(response="### Trials that may fit this patient\nNo trial in the library matched "
+                                           "this question.", sources=[], metadata={"queries": queries})
+        passages, candidates, blocks = {}, {}, []
+        for n, trial in enumerate(found, 1):
+            nums = []
+            for p in trial["passages"]:
+                passages[len(passages) + 1] = p
+                nums.append(len(passages))
+            candidates[n] = {"source": trial["source"], "passages": nums}
+            year = trial["passages"][0].get("year") or "year ?"
+            blocks.append(f"TRIAL {n}: {trial['source']} ({year})\n" + "\n".join(
+                f"  [{m}] {' '.join(passages[m]['text'].split())[:VERIFY_PASSAGE_CHARS]}" for m in nums))
+
+        # enrolment criteria against the letter, CONDITION_BATCH trials per call, the calls at the same time
+        numbers = list(candidates)
+        if patient_context:
+            batches = [numbers[i:i + 3] for i in range(0, len(numbers), 3)]
+
+            def check(batch):
+                reply = _ask(context, "evidence_rag_trial_criteria", DEFAULT_TRIAL_CRITERIA_PROMPT, "trial criteria",
+                             patient_context=patient_context, trials="\n\n".join(blocks[n - 1] for n in batch))
+                data = checks.parse_json(reply)
+                if data is None:
+                    _log_unreadable(f"trial criteria {batch}", reply)
+                return [{"n": x.get("n"), "conditions": checks.criteria_as_conditions(x.get("criteria") or [])}
+                        for x in (data or {}).get("trials") or [] if isinstance(x, dict)]
+
+            with ThreadPoolExecutor(max_workers=len(batches)) as pool:
+                rows = [r for part in pool.map(check, batches) for r in part]
+            statuses = checks.rec_statuses(json.dumps({"recommendations": rows}), numbers, patient_context)
+        else:
+            statuses = {n: {"status": checks.UNKNOWN, "conditions": []} for n in numbers}
+        lap("trial criteria (LLM)")
+
+        not_fit = []
+        for n in numbers:
+            if statuses[n]["status"] == checks.EXCLUDED:
+                c = next(c for c in statuses[n]["conditions"] if c["status"] == "not_met")
+                not_fit.append({"name": candidates[n]["source"], "source": candidates[n]["source"],
+                                "cites": candidates[n]["passages"], "condition": c["condition"],
+                                "evidence": c["evidence"],
+                                "reason": f'{c["condition"]} - the letter says "{c["evidence"]}"'})
+        # "may fit" needs at least one enrolment criterion the letter confirms; with none, nothing ties it to the patient
+        open_trials = [n for n in numbers if statuses[n]["status"] != checks.EXCLUDED
+                       and (not patient_context or any(c["status"] == "met" for c in statuses[n]["conditions"]))]
+        unconfirmed = {n: [c["condition"] for c in statuses[n]["conditions"] if c["status"] != "met"]
+                       or ["enrolment criteria not found in the library text"] for n in open_trials
+                       if statuses[n]["status"] == checks.UNKNOWN}
+        trial_text = []
+        for k, n in enumerate(open_trials, 1):  # numbered 1..k in the answer prompt, mapped back after
+            crit = "; ".join(f'{c["condition"]}: {c["status"]}' for c in statuses[n]["conditions"]) or "not found"
+            block = blocks[n - 1].replace(f"TRIAL {n}:", f"TRIAL {k}:", 1)
+            trial_text.append(block.replace("\n", f"\n  Enrolment criteria vs the letter: {crit}\n", 1))
+
+        trials, removed, undecided = [], [], []
+        if open_trials:
+            fields = dict(user_input=question, patient_context=patient_context or "(no patient context)",
+                          trials="\n\n".join(trial_text))
+            reply = _ask(context, "evidence_rag_trial_answer", DEFAULT_TRIAL_ANSWER_PROMPT, "trial answer", **fields)
+            parsed = checks.parse_trials(reply)
+            if parsed is None:
+                _log_unreadable("trial answer", reply)
+                reply = _ask(context, "evidence_rag_trial_answer", DEFAULT_TRIAL_ANSWER_PROMPT, "trial answer",
+                             **fields)
+                parsed = checks.parse_trials(reply)
+            if parsed is None:
+                _log_unreadable("trial answer (retry)", reply)
+                return WorkflowResult(response="No verified answer could be produced (the model's reply could not "
+                                               "be read). Please ask again.", sources=[], metadata={"queries": queries})
+            lap("trial answer (LLM)")
+            open_candidates = {k: candidates[n] for k, n in enumerate(open_trials, 1)}
+            unconfirmed = {k: unconfirmed[n] for k, n in enumerate(open_trials, 1) if n in unconfirmed}
+            trials, removed = checks.check_trials(parsed, open_candidates, passages, patient_context, unconfirmed)
+        # one verification call: each kept trial (T1..) and each "not a fit" reason (X1..)
+        statements = checks.trial_statements(trials) + [
+            {"id": f"X{i}", "text": f"Trial {x['source']} does not fit: it requires {x['condition']}, and the letter "
+                                    f'says "{x["evidence"]}".', "cites": x["cites"]} for i, x in enumerate(not_fit, 1)]
+        if statements and patient_context:
+            blocks_v = []
+            for s in statements:
+                cited = "\n".join(f"  [{c}] {passages[c]['source']}: {passages[c]['text'][:VERIFY_PASSAGE_CHARS]}"
+                                  for c in s["cites"] if c in passages)
+                blocks_v.append(f"{s['id']}: {s['text']}\nCited passages:\n{cited}")
+            reply = _ask(context, "evidence_rag_trial_verify", DEFAULT_TRIAL_VERIFY_PROMPT, "verification",
+                         patient_context=patient_context, statements="\n\n".join(blocks_v))
+            trials, not_verified = checks.apply_trial_verification(trials, reply)
+            removed += not_verified
+            verdicts = {str(r.get("id", "")).upper(): r for r in (checks.parse_json(reply) or {}).get("results") or []
+                        if isinstance(r, dict)}
+            kept_not_fit = []
+            for i, x in enumerate(not_fit, 1):  # a reason the check does not confirm: left for the doctor to decide
+                v = verdicts.get(f"X{i}")
+                if v and v.get("supported") is True:
+                    kept_not_fit.append(x)
+                else:
+                    undecided.append(x)
+                    removed.append(f"not-a-fit reason for {x['source'][:40]}: {(v or {}).get('reason') or 'not verified'}")
+            not_fit = kept_not_fit
+        lap("verification (LLM)")
+        if LOG_RETRIEVAL:
+            print(f"[Evidence Rag] trial mode, queries: {queries}")
+            for n in numbers:
+                print(f"[Evidence Rag]   trial {n}: {candidates[n]['source'][:70]}  {statuses[n]['status']}")
+            for r in removed:
+                print(f"[Evidence Rag]   removed {r}")
+            print(f"[Evidence Rag] seconds per step: {times} - total {round(sum(times.values()), 1)}")
+        resp, sources = checks.render_trials(trials, passages, undecided)
+        return WorkflowResult(response=resp, sources=sources,
+                              metadata={"queries": queries, "mode": "trials", "removed": removed,
+                                        "trials": [candidates[n]["source"] for n in numbers]})
+
     def run(self, user_input: str, context: WorkflowContext) -> WorkflowResult:
         if not user_input.strip():
             return WorkflowResult(response="")
@@ -415,6 +673,10 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         lap("letter")
         checklist, queries = self._plan(resolved_input, patient_context, context)
         lap("plan (LLM)")
+        if TRIAL_QUESTION_RE.search(resolved_input):
+            items = sorted(checklist, key=lambda c: ["problem", "symptom", "result", "medication"].index(c["type"]))
+            trial_queries = [f"randomized trial of patients with {c['text']}" for c in items[:MAX_TRIAL_ITEM_QUERIES]]
+            return self._run_trials(resolved_input, patient_context, trial_queries + queries, context, times, lap)
 
         try:
             recs, discussion, study = self._search(queries)
