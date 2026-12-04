@@ -1,0 +1,23 @@
+# Queries for retrieval_probe.py. Copy to retrieval_probe.yaml and replace the queries with the ones the
+# workflow wrote for each test patient: run Evidence Rag in the app and copy the console line
+# "[Evidence Rag] queries: [...]". No patient names or identifiers here.
+# The queries below are examples for three test patients.
+cases:
+  - name: hf_improved_ef
+    queries:
+      - "heart failure with improved ejection fraction continuation of guideline-directed medical therapy"
+      - "orthostatic hypotension dizziness heart failure evaluation medication review"
+      - "peripheral edema heart failure improved ejection fraction diuretic evaluation"
+      - "ivabradine indication heart failure improved ejection fraction atrial fibrillation"
+      - "anticoagulation paroxysmal atrial fibrillation heart failure stroke risk"
+      - "mitral regurgitation moderate surveillance echocardiography interval"
+  - name: severe_hypertriglyceridemia
+    queries:
+      - "severe hypertriglyceridemia management fibrate omega-3 pancreatitis risk"
+      - "hypertriglyceridemia evaluation secondary causes genetic testing"
+      - "statin primary prevention young adult family history premature ASCVD"
+  - name: hypokalemia_diuretic
+    queries:
+      - "hypokalemia thiazide-like diuretic hypertension management"
+      - "screening for primary aldosteronism hypertension hypokalemia"
+      - "potassium-sparing diuretic or RAS blocker with thiazide hypokalemia"

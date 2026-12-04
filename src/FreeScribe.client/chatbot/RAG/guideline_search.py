@@ -3,6 +3,7 @@
 
 import json
 import logging
+import re
 
 from chatbot.RAG.guideline_index import GuidelineIndex, context_text
 
@@ -123,5 +124,230 @@ def format_passages(passages: list[dict], start: int = 1) -> str:
     for i, p in enumerate(passages, start=start):
         section = f", section {p['section']}" if p.get("section") else ""
         kind = labels.get(p.get("kind", "text"), "DISCUSSION")
-        parts.append(f"[{i}] {kind} | {p['source']} ({page_ref(p)}{section})\n{p['text']}")
+        published = f"published {p['year']}; " if p.get("year") else ""
+        parts.append(f"[{i}] {kind} | {p['source']} ({published}{page_ref(p)}{section})\n{p['text']}")
     return "\n\n".join(parts)
+
+
+# ── Definitions a recommendation points to ─────────────────────────────────────────────────────────────
+# A recommendation often names something defined elsewhere in its guideline ("risk-enhancing factors",
+# "very high risk", "(Table 3)", "see Section 4.2.6"). find_definitions looks that up in the same guideline,
+# so the answer has the definition and not only the term.
+DEFINED_TERM_RE = re.compile(
+    r"risk[- ]enhancing factors?|risk enhancers?|very[- ]high[- ]risk|high[- ]risk (?:features?|conditions?|criteria)"
+    r"|major ASCVD events|ASCVD risk equivalents?",
+    re.IGNORECASE,
+)
+TABLE_REF_RE = re.compile(r"\b(Table|Figure)\s+(\d{1,2})\b", re.IGNORECASE)
+SECTION_REF_RE = re.compile(r"\bsee Sections?\s+(\d+(?:\.\d+)*)", re.IGNORECASE)
+# Chunks tested per reference: the rerank runs on at most this many
+DEFINITION_CANDIDATES = 30
+# Rerank bonus (logit units) for a chunk that defines a term rather than only mentions it: the term in a table
+# caption ("Table 3. Risk-Enhancing Factors ...") or followed by "include", "are defined as", ":" ...
+DEFINES_TERM_BONUS = 5.0
+
+
+# A table is often longer than one chunk: a chosen chunk with a table / figure caption also takes up to this many
+# of the chunks that follow it (same guideline, same or next page)
+TABLE_CONTINUATION_CHUNKS = 2
+CAPTION_RE = re.compile(r"\b(?:Table|TABLE|Figure|FIGURE|Box)\s+\d+[.:]?\s+[A-Z]")
+
+
+def _join_overlapping(a: str, b: str) -> str:
+    """a + b without the text the two consecutive chunks share (chunks overlap by about 200 characters)."""
+    for k in range(min(len(a), len(b), 600), 19, -1):  # b starts with the end of a
+        if a.endswith(b[:k]):
+            return a + b[k:]
+    head = b[:60]  # b starts inside the end of a and goes on past it
+    at = a.rfind(head, max(0, len(a) - 600)) if len(head) >= 20 else -1
+    return a[:at] + b if at != -1 else f"{a} {b}"
+
+
+def _with_table_rest(index: GuidelineIndex, chunk: dict) -> dict:
+    """The chunk, plus the chunks that continue its table when it holds a table or figure caption."""
+    if not CAPTION_RE.search(chunk["text"]):
+        return chunk
+    text, i = chunk["text"], chunk["id"]
+    for j in range(i + 1, min(i + 1 + TABLE_CONTINUATION_CHUNKS, len(index.chunks))):
+        nxt = index.chunks[j]
+        if (nxt["source"] != chunk["source"] or nxt.get("kind") == "recommendation"
+                or not 0 <= (nxt.get("page") or 0) - (chunk.get("page") or 0) <= 1):
+            break
+        text = _join_overlapping(text, nxt["text"])
+    return {**chunk, "text": text}
+
+
+def _defines_term(text: str, term: str) -> bool:
+    t = r"[- ]+".join(map(re.escape, term.split()))
+    return bool(re.search(rf"\b(?:Table|Figure|Box)\s+\d+[.:]?\s+[^.]{{0,60}}?{t}", text, re.IGNORECASE)
+                or re.search(rf"{t}\w*\s*(?:\([^)]{{0,20}}\)\s*)?(?::|include|are defined|is defined|defined as|"
+                             rf"comprise|consist|are those|such as)", text, re.IGNORECASE))
+
+
+def referenced_definitions(text: str) -> list[tuple[str, str]]:
+    """What a recommendation points to, as (kind, key): ("term", "very high risk"), ("table", "Table 3"),
+    ("figure", "Figure 2"), ("section", "4.2.6"). Each once, in order of appearance."""
+    refs = []
+    for m in DEFINED_TERM_RE.finditer(text or ""):
+        refs.append(("term", re.sub(r"[- ]+", " ", m.group(0).lower())))
+    for m in TABLE_REF_RE.finditer(text or ""):
+        refs.append((m.group(1).lower(), f"{m.group(1).capitalize()} {m.group(2)}"))
+    for m in SECTION_REF_RE.finditer(text or ""):
+        refs.append(("section", m.group(1)))
+    out = []
+    for r in refs:
+        if r not in out:
+            out.append(r)
+    return out
+
+
+# ── Glossary: terms each guideline defines somewhere ("X is defined as", "X refers to", "Table 4. Definitions
+# of X", ...), built once from the index. A recommendation that uses such a term gets its definition even when it
+# does not say "as defined" or point to a table.
+_WORD = r"[\w\-–/]+"
+GLOSSARY_PATTERNS = [
+    re.compile(rf"((?:{_WORD}\s+){{0,5}}{_WORD})\s*,?\s*(?:is|are)\s+defined\s+as", re.IGNORECASE),
+    re.compile(rf"((?:{_WORD}\s+){{0,5}}{_WORD})\s*[,(]\s*defined\s+as", re.IGNORECASE),
+    re.compile(rf"((?:{_WORD}\s+){{0,5}}{_WORD})\s+refers?\s+to\b", re.IGNORECASE),
+    re.compile(rf"((?:{_WORD}\s+){{0,5}}{_WORD})\s+(?:includes?|comprises?)\s*:", re.IGNORECASE),
+    re.compile(r"\b(?:Table|TABLE|Figure|FIGURE|Box)\s+\d+[.:]?\s+(?:Definitions?\s+of|Criteria\s+for(?:\s+Defining|"
+               r"\s+the\s+Diagnosis\s+of)?|Classification\s+of|Diagnostic\s+Criteria\s+for)\s+(.{3,60}?)"
+               r"(?=\s+[A-Z][a-z]|[.:“\"]|$)"),
+]
+_GLOSSARY_STOP = {"the", "a", "an", "of", "and", "or", "to", "with", "when", "this", "these", "that", "which", "in",
+                  "for", "is", "are", "also", "please", "readers", "should", "term", "definition", "synopsis", "as",
+                  "be", "by", "on", "at", "it", "its", "their", "our", "we", "who", "have", "has", "such", "patients",
+                  "individuals", "adults", "people"}
+_GLOSSARY_BAD = re.compile(r"recommendation|please|readers|prevalence|guideline|section|table|figure|study|trial|"
+                           r"formatting|approach|might|\bmay\b|\bcan\b", re.IGNORECASE)
+# A term in more than this share of its guideline's recommendations is the guideline's own topic
+# ("hypertension" in the BP guideline): its definition would be attached everywhere, so it is left out.
+GLOSSARY_MAX_SHARE = 0.2
+GLOSSARY_TERMS_PER_REC = 2
+_GLOSSARY: dict | None = None
+
+
+def _clean_term(raw: str) -> str:
+    """The defined term from the words before "is defined as" etc.: no leading stop words or citation numbers,
+    no doubled heading ("resistant hypertension resistant hypertension"); "" when it is not a usable term."""
+    words = re.sub(r"[“”\"()]", " ", raw.lower()).split()
+    if "synopsis" in words:
+        words = words[len(words) - words[::-1].index("synopsis"):]
+    while words and (words[0] in _GLOSSARY_STOP or re.fullmatch(r"[\d\-–,.]+", words[0])):
+        words = words[1:]
+    for k in range(1, len(words) // 2 + 1):
+        if words[-k:] == words[-2 * k:-k]:
+            words = words[-k:]
+            break
+    term = " ".join(words)
+    if not words or len(words) > 6 or _GLOSSARY_BAD.search(term):
+        return ""
+    if len(words) == 1 and len(words[0]) < 5:
+        return ""
+    return term if any(re.search(r"[a-z]{3,}", w) for w in words) else ""
+
+
+def term_pattern(term: str) -> re.Pattern:
+    """The term as a whole phrase, spaces and hyphens interchangeable ("very-high-risk" = "very high risk")."""
+    parts = [re.escape(x) for x in re.split(r"[\s\-]+", term.strip()) if x]
+    return re.compile(r"(?<![\w-])" + r"[\s\-]+".join(parts) + r"(?![\w-])", re.IGNORECASE)
+
+
+def glossary(index: GuidelineIndex | None = None) -> dict:
+    """{source: {term: [chunk ids that define it]}}, only terms some recommendation of that guideline uses."""
+    global _GLOSSARY
+    if _GLOSSARY is not None and index is None:
+        return _GLOSSARY
+    index = index or _index()
+    recs: dict[str, list[str]] = {}
+    for c in index.chunks:
+        if c.get("kind") == "recommendation":
+            recs.setdefault(c["source"], []).append(c["text"].split("): ", 1)[-1])
+    found: dict[str, dict[str, list[int]]] = {}
+    for i, c in enumerate(index.chunks):
+        if c.get("kind") == "recommendation":
+            continue
+        for pat in GLOSSARY_PATTERNS:
+            for m in pat.finditer(c["text"]):
+                term = _clean_term(m.group(1))
+                if term:
+                    ids = found.setdefault(c["source"], {}).setdefault(term, [])
+                    if i not in ids:
+                        ids.append(i)
+    out = {}
+    for source, terms in found.items():
+        texts = recs.get(source, [])
+        for term, ids in terms.items():
+            uses = sum(1 for t in texts if term_pattern(term).search(t))
+            if uses and uses <= max(3, GLOSSARY_MAX_SHARE * len(texts)):
+                out.setdefault(source, {})[term] = ids
+    _GLOSSARY = out
+    return out
+
+
+def _candidates(index: GuidelineIndex, source: str, kind: str, key: str) -> list[dict]:
+    """Non-recommendation chunks of `source` that can hold the definition of `key`."""
+    if kind == "glossary":
+        return [{**index.chunks[i], "id": i} for i in glossary().get(source, {}).get(key, [])]
+    if kind == "term":
+        pattern = re.compile(r"[- ]+".join(map(re.escape, key.split())), re.IGNORECASE)
+    elif kind in ("table", "figure"):
+        word, num = key.split()
+        # the caption ("Table 3. Risk-Enhancing Factors ..."), not a mention ("see Table 3")
+        pattern = re.compile(rf"\b{word}\s+{num}\b[.:]?\s+[A-Z]", re.IGNORECASE)
+    else:
+        pattern = None
+    out = []
+    for i, c in enumerate(index.chunks):
+        if c["source"] != source or c.get("kind") == "recommendation":
+            continue
+        if kind == "section":
+            if not str(c.get("section") or "").startswith(key + " "):
+                continue
+        elif not pattern.search(c["text"]):
+            continue
+        out.append({**c, "id": i})
+    return out
+
+
+def find_definitions(vec_search, recommendation: dict, exclude_ids: set | None = None,
+                     per_reference: int = 1, skip: list[str] | None = None) -> list[dict]:
+    """Passages from the recommendation's own guideline that define what it points to. Each passage gets
+    'defines' (the term, table, figure or "section N") and 'rerank_score'. Passages in exclude_ids (already in
+    the evidence) and references in `skip` (their 'defines' values, already looked up) are skipped."""
+    index = _index()
+    exclude_ids = set(exclude_ids or ())
+    body = recommendation["text"].split("): ", 1)[-1]
+    refs = referenced_definitions(body)
+    named = {k for kind, k in refs if kind == "term"}
+    # terms this guideline defines that the recommendation uses (longest, i.e. most specific, first)
+    used = sorted((t for t in glossary().get(recommendation["source"], {}) if term_pattern(t).search(body)),
+                  key=len, reverse=True)
+    refs += [("glossary", t) for t in used if t not in named][:GLOSSARY_TERMS_PER_REC]
+    out = []
+    for kind, key in refs:
+        if (f"section {key}" if kind == "section" else key) in (skip or ()):
+            continue
+        cands = [c for c in _candidates(index, recommendation["source"], kind, key) if c["id"] not in exclude_ids]
+        if not cands:
+            continue
+        # The definition of a term is ranked against "<term> definition"; a table, figure or section against
+        # the recommendation itself (its content is what the recommendation relies on).
+        query = f"{key}: definition, criteria and list of {key}" if kind in ("term", "glossary") else body
+        if len(cands) > DEFINITION_CANDIDATES:
+            import numpy as np
+            q = np.asarray(vec_search.model.encode(query), dtype=np.float32)
+            sims = index.embeddings[[c["id"] for c in cands]] @ (q / (np.linalg.norm(q) + 1e-8))
+            cands = [cands[i] for i in np.argsort(-sims)[:DEFINITION_CANDIDATES]]
+        for c in cands:
+            c["rerank_text"] = context_text(c)
+        logits = _rerank_logits(vec_search, query, cands, key="rerank_text")
+        if kind in ("term", "glossary"):
+            logits = [s + (DEFINES_TERM_BONUS if _defines_term(c["text"], key) else 0.0) for s, c in zip(logits, cands)]
+        ranked = sorted(zip(logits, cands), key=lambda x: x[0], reverse=True)[:per_reference]
+        for score, c in ranked:
+            c.pop("rerank_text", None)
+            out.append({**_with_table_rest(index, c), "rerank_score": float(score),
+                        "defines": f"section {key}" if kind == "section" else key})
+            exclude_ids.add(c["id"])
+    return out

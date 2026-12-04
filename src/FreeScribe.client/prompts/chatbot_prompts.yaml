@@ -890,8 +890,7 @@ answer_verification_prompt: |
   EVIDENCE / CONTEXT USED (may be empty):
   "{context}"
 
-
-# EvidenceRAGWorkflow: search queries written from the question and the patient's latest letter
+# EvidenceRAGWorkflow: checklist of the letter's items + search queries
 evidence_rag_queries: |
   You write search queries for a library of cardiology guidelines (ACC/AHA, ESC) and randomized
   controlled trial papers.
@@ -902,12 +901,131 @@ evidence_rag_queries: |
   PATIENT CONTEXT (most recent letter from the selected patient's chart, or "(no patient context)")
   {patient_context}
 
-  Write 1 to {max_queries} short search queries (5 to 15 words each) that would find the guideline
-  recommendations and trials needed to answer the question for this patient. One clinical topic per query
-  (for example lipid lowering, blood pressure, antithrombotic therapy, diabetes, heart failure, rhythm),
-  in guideline wording, naming the patient's main cardiac condition (e.g. "LDL-C goal chronic coronary
-  disease after myocardial infarction"). Add another condition only when it changes that topic's
-  recommendation (e.g. diabetes for glucose-lowering drugs). Only topics that the question and the
-  patient's problems call for. No patient names or identifiers.
+  Write short search queries (5 to 15 words each) that would find the guideline recommendations and
+  trials needed to answer the question for this patient: 3 to {max_queries} queries when there is patient
+  context (1 or 2 only for a narrow question without patient context). One clinical topic per query, in
+  guideline wording. Cover, in this order of priority:
+  1. The patient's main cardiac conditions, one topic each (for example lipid lowering, blood pressure,
+     antithrombotic therapy, heart failure, rhythm, valve disease), naming the condition (e.g. "LDL-C goal
+     chronic coronary disease after myocardial infarction"). Add another condition only when it changes that
+     topic's recommendation (e.g. diabetes for glucose-lowering drugs).
+  2. Each new or worsening symptom or exam finding in the letter (e.g. dizziness on standing, leg edema,
+     syncope, palpitations, worse shortness of breath): one query about its evaluation and management in this
+     patient's condition (e.g. "orthostatic hypotension heart failure evaluation medication review"). Symptoms
+     are often missing from the diagnosis list; query them anyway.
+  3. Each abnormal result (e.g. low potassium, very high triglycerides, a new murmur): one query about its
+     evaluation and secondary causes (e.g. "screening for secondary hypertension primary aldosteronism
+     hypokalemia"), not only about treating it.
+  4. Each current medication whose indication may have changed because the patient's condition changed (e.g.
+     ejection fraction recovered, rhythm now atrial fibrillation, kidney function worse, long after PCI or an
+     ICD implant): one query about continuing, adjusting or stopping it (e.g. "ivabradine indication heart
+     failure improved ejection fraction atrial fibrillation", "antiplatelet therapy duration after PCI with
+     oral anticoagulation").
+  5. Conditions that change each other's treatment (e.g. atrial fibrillation with coronary disease after PCI,
+     heart failure with atrial fibrillation, kidney disease): one query for the combination itself (e.g.
+     "antithrombotic therapy atrial fibrillation chronic coronary disease after PCI oral anticoagulation
+     aspirin"), because guidelines have specific recommendations for such patients.
+  With more topics than queries, merge related topics into one query rather than drop a symptom or a
+  medication question. Only topics that the question and the letter call for. No patient names or identifiers.
 
-  Respond ONLY with JSON: {{"queries": ["...", "..."]}}
+  Also list the CHECKLIST: every item in the letter the answer has to address, as short phrases copied from the
+  letter: each problem / diagnosis ("problem"), each new or worsening symptom or exam finding ("symptom"), each
+  abnormal result ("result") and each current medication with its dose ("medication"). Leave the checklist empty
+  when there is no patient context.
+
+  Respond ONLY with JSON: {{"checklist": [{{"type": "problem", "text": "..."}}], "queries": ["...", "..."]}}
+
+# EvidenceRAGWorkflow: each recommendation's conditions met / not met / unknown, with the letter's words
+evidence_rag_conditions: |
+  You check whether a patient meets the conditions of guideline recommendations. You only read; you do not advise.
+
+  PATIENT LETTER
+  {patient_context}
+
+  RECOMMENDATIONS (each with the definitions of the terms it uses, from the same guideline)
+  {recommendations}
+
+  For each recommendation, list every condition it states about the patient: population, diagnosis, severity,
+  rhythm, ejection fraction, risk category, laboratory threshold, current or previous treatment, absence of a
+  contraindication. Use the definitions given to know what a term such as "very high risk" requires. For each
+  condition give its status:
+  - "met": the letter states it. Copy the exact words of the letter that show it into "evidence".
+  - "not_met": the letter states the opposite. Copy the exact words of the letter into "evidence".
+  - "unknown": the letter does not say. Never infer from what is usual, likely or typical.
+
+  Respond ONLY with JSON:
+  {{"recommendations": [{{"n": 1, "conditions": [{{"condition": "...", "status": "met", "evidence": "exact words from the letter"}}]}}]}}
+
+# EvidenceRAGWorkflow: the answer as JSON (only eligible recommendations become suggestions)
+evidence_rag_answer: |
+  You are a cardiology advisor helping a clinician decide the NEXT steps for a patient. Use ONLY the evidence
+  below and the patient's letter. Accuracy comes before completeness: leave a point out rather than state
+  anything the evidence does not support.
+
+  YOUR TASK
+  The letter's Assessment and Plan say what the clinician has already decided. Do NOT treat that plan as the
+  answer and do not just confirm it: find what it does not cover - recommendations the patient meets but does
+  not yet receive, drugs or doses to adjust or stop (including drugs whose indication no longer applies), tests
+  or monitoring to order, and the evaluation of new symptoms or abnormal findings.
+
+  RULES
+  - A suggestion may come only from a recommendation under ELIGIBLE RECOMMENDATIONS (the patient meets all its
+    conditions) and must cite it by its number. Discussion, definition and study passages may be cited as
+    support, never alone.
+  - A recommendation under CONDITIONS NOT CONFIRMED is never a suggestion: put what has to be confirmed in
+    missing_data (the condition and the result or fact needed).
+  - Do not suggest what the patient already receives; mention it in in_line.
+  - Copy every number (dose, threshold, target, interval) from the cited passage or the letter.
+  - When a recommendation depends on a simple point score (e.g. CHA2DS2-VASc, HAS-BLED), compute it from the
+    letter and name the items counted. Do not compute equation-based risk (PREVENT, pooled cohort equations,
+    SCORE2): put the estimate and its missing inputs in missing_data.
+  - Follow the newest guideline when versions disagree.
+  - Do not invent patient details.
+  - coverage: one entry for EVERY item of the CHECKLIST, with its exact text: "change" (with the numbers of the
+    suggestions that address it), "no_change", "missing_data", or "no_evidence" (nothing in the evidence).
+  - When the question asks something narrower (e.g. which trials fit this patient), answer it in direct_answer,
+    citing the passages.
+
+  Respond ONLY with JSON:
+  {{"direct_answer": "", "direct_answer_cites": [],
+   "suggestions": [{{"action": "what to do", "addresses": "the item of the letter it addresses", "cites": [1]}}],
+   "to_verify": [{{"text": "dose, interaction or fact to confirm", "cites": []}}],
+   "missing_data": ["result or fact needed, and for which recommendation"],
+   "in_line": "one short line: what the current plan already does right",
+   "coverage": [{{"item": "checklist text", "status": "change", "suggestions": [1], "note": ""}}],
+   "key_evidence": [{{"text": "trial or guideline point behind a suggestion, with its result", "cites": [1]}}],
+   "caveats": ["population fit, what the library does not cover"]}}
+  Suggestions are numbered in the order you list them (first = 1), most important first.
+
+  USER QUESTION
+  "{user_input}"
+
+  CHECKLIST (items of the letter to cover)
+  {checklist}
+
+  PATIENT CONTEXT (most recent letter from the selected patient's chart, or
+  "(no patient context)" when no patient is selected)
+  {patient_context}
+
+  EVIDENCE
+  {context}
+
+# EvidenceRAGWorkflow: each statement supported by its cited passages and fitting the patient
+evidence_rag_verify: |
+  You verify statements from a cardiology answer against their sources. You do not add anything.
+
+  PATIENT LETTER
+  {patient_context}
+
+  STATEMENTS (each with the passages it cites)
+  {statements}
+
+  For each statement give:
+  - "supported": true only if everything it says (what to do, for whom, numbers, strength) is in its cited
+    passages or the letter. A faithful paraphrase is fine; anything added, generalized or changed is not.
+  - "fits_patient": false if the letter shows the patient does not meet the cited recommendation's conditions,
+    or another condition or medication in the letter makes it inappropriate; otherwise true.
+  - "reason": a few words when either is false.
+
+  Respond ONLY with JSON: {{"results": [{{"id": "S1", "supported": true, "fits_patient": true, "reason": ""}}]}}
+

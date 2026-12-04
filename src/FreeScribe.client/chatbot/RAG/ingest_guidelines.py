@@ -4,6 +4,7 @@
 # --dry-run extracts and chunks only (no embedding model needed) and prints stats.
 
 import argparse
+import hashlib
 import json
 import re
 from collections import Counter
@@ -29,9 +30,11 @@ HEADING_RE = re.compile(r"^(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+([A-Z][^\n]{2,80})$"
 AUTHOR_RE = re.compile(r"\b[A-Z][a-zA-Z'\-]+ [A-Z]{1,3}[,.]")       # "Arnett DK,"
 CITATION_RE = re.compile(r"\b(?:19|20)\d{2};\s?\d+(?:\(\d+\))?:")  # "2019;140:"
 WS_RE = re.compile(r"[ \t]+")
-# End-of-document reference list: "REFERENCES" (AHA/ACC) or "14. References" (ESC).
+# End-of-document reference list: "REFERENCES" (AHA/ACC) or "14. References" (ESC) as a heading, i.e. alone or
+# followed by the first reference ("References 1. ACCF/AHA Task Force ..."). Not the 2025 AHA/ACC table note
+# "References that support the recommendations are summarized ...", which follows every recommendation table.
 REFERENCES_START_RE = re.compile(
-    r"(?:^|\s)(?:(?:\d{1,2}\.\s*)?(?:REFERENCES|References)|PRESIDENTS AND STAFF)(?:\s|$)"
+    r"(?:^|\s)(?:(?:\d{1,2}\.\s*)?(?:REFERENCES|References)(?=\s*$|\s+1\.\s)|PRESIDENTS AND STAFF(?=\s|$))"
 )
 SINGLE_REF_RE = re.compile(r"^S?\d{1,3}(?:[.-]\d{1,3})*\.\s+[A-Z][a-zA-Z'\-]+ [A-Z]{1,3}[,.]")
 
@@ -53,11 +56,64 @@ AHA_LOE = r"(?:B-NR|B-R|C-LD|C-EO|A)[*†‡]*(?:\s+(?:B-NR|B-R|C-LD|C-EO)[*†�
 AHA_REC_RE = re.compile(rf"(?<![\w.:])(?P<cor>{AHA_COR})\s+(?P<loe>{AHA_LOE})\s+(?P<num>\d{{1,2}})\.\s+(?=[A-Z])")
 AHA_REC_STOP_RE = re.compile(
     r"\s(?:Synopsis|Recommendation-Specific Supportive Text|Cost Value Statement|Continued COR LOE|"
-    r"continued in the next column|COR LOE|Value Statement)\b"
+    r"continued in the next column|COR LOE|Value Statement|References that support)\b"
+    # 2025 AHA/ACC rows run straight into the supportive text: a sentence end with its citation numbers,
+    # then a new sentence (" ... (Table 4).1,2 Although ...")
+    r"|(?<=[.)])\d[\d,–\-]*\s+(?=[A-Z*])"
+    # a figure / table caption that the PDF text puts right after the row ("FIGURE 18 Adults With ...")
+    r"|\s(?=(?:FIGURE|TABLE)\s+\d+\b|Figure\s+\d+\.\s+[A-Z]|Table\s+\d+\.\s+[A-Z])"
 )
+# ACC/AHA recommendations are nearly always one sentence: a row longer than this is cut at its first sentence end.
+AHA_ONE_SENTENCE_OVER = 600
+
+
+def _first_sentence(text: str) -> str:
+    """Text up to the first sentence end (period + citation marks, then a capital), skipping abbreviations
+    such as "U.S." or "vs."."""
+    for m in re.finditer(r"\.[\d,–\-*†‡]*\s+(?=[A-Z])", text):
+        before = text[max(0, m.start() - 4): m.start()]
+        if re.search(r"(?:\b[A-Z]|\bvs|\beg|\bie|\bal|\bFig|\bNo)$", before):
+            continue
+        return text[: m.end()].strip()
+    return text
 # ESC recommendation rows end with the class and level: "... is recommended.495 I B"
 ESC_REC_END_RE = re.compile(r"(?<=[.\d)])[a-d]?\s*(?P<cor>IIa|IIb|III|I)\s(?P<loe>[ABC])(?=\s|$)")
 ESC_TABLE_HEAD_RE = re.compile(r"(?:Recommendations?\s+)?Class\s?a?\s*Level\s?b?")
+# An ESC "row" that holds a section number (4.6.3.2.1.) or a "... are shown in ..." sentence is narrative text
+# that ran into the next row's class/level, not a recommendation.
+ESC_NARRATIVE_RE = re.compile(r"(?:^|\s)\d+(?:\.\d+){2,}\.?\s+[A-Z]|\bare shown in\b")
+
+# Older ACC/AHA guidelines (about 2014 and before): a "Class I" / "Class IIa" / "Class III: Harm" heading, then
+# numbered recommendations, each ending "(Level of Evidence: B)".
+OLD_LOE_RE = re.compile(r"\(\s*Level of Evidence:?\s*(?P<loe>[ABC])\s*\)")
+OLD_CLASS_RE = re.compile(r"(?:^|\s)Class\s+(?P<cor>IIa|IIb|III|I)(?::\s*(?P<qual>No Benefit|Harm))?\s+(?=\d{1,2}\.\s+[A-Z])")
+ITEM_RE = re.compile(r"(?:^|\s)\d{1,2}\.\s+(?=[A-Z])")
+
+# CCS and other GRADE guidelines: numbered "We recommend / We suggest ..." items ending
+# "(Strong Recommendation; High-Quality Evidence)".
+GRADE_RE = re.compile(
+    r"\(\s*(?P<strength>Strong|Conditional|Weak)\s+Recommendations?\s*[;,]\s*"
+    r"(?P<quality>High|Moderate|Low|Very[\s-]*Low)[\s-]*Quality\s+(?:of\s+)?Evidence\s*\)",
+    re.IGNORECASE,
+)
+GRADE_HEAD_RE = re.compile(r"(?:^|\s)RECOMMENDATIONS?\s")
+GRADE_VERB_RE = re.compile(r"\bWe\s+(?:strongly\s+)?(?:recommend|suggest)", re.IGNORECASE)
+# Wording every graded recommendation has; a "row" without it is a figure legend or table that was caught.
+REC_VERB_RE = re.compile(
+    r"recommend|\bshould\b|reasonable|considered|indicated|useful|beneficial|effective|preferred|harmful"
+    r"|\bmay be\b|\bcan be\b|appropriate|warranted|advised|encouraged|\bmust\b|\bnot\b|\bavoid", re.IGNORECASE)
+MAX_REC_CHARS = 700
+
+
+def _last_sentences(body: str, limit: int = MAX_REC_CHARS) -> str:
+    """For a row that caught a figure legend or table before the recommendation (two-column PDFs): keep the
+    recommendation sentences just before the grade, from the first sentence start inside the last `limit`
+    characters."""
+    if len(body) <= limit:
+        return body
+    tail = body[-limit:]
+    cut = re.search(r"[.)]\d*[,\d–\-]*\s+(?=[A-Z])", tail)
+    return tail[cut.end():] if cut else tail
 
 
 def _is_heading(block: str) -> re.Match | None:
@@ -109,18 +165,112 @@ def _is_noise(block: str) -> bool:
 
 def _source_meta(pdf: Path) -> tuple[str, int | None]:
     stem = pdf.stem
-    year_match = re.match(r"(\d{4})", stem)
-    year = int(year_match.group(1)) if year_match else None
-    return KNOWN_SOURCES.get(stem, stem.replace("_", " ")), year
+    return KNOWN_SOURCES.get(stem, stem.replace("_", " ")), _filename_year(stem)
+
+
+YEAR_RE = re.compile(r"(19[5-9]\d|20[0-4]\d)(?!\d)")
+# Where a journal article states its own year on the first pages (not years of the papers it cites)
+PUBLISHED_YEAR_RE = re.compile(
+    r"(?:©|\(c\)|Copyright|Published(?: online)?|Accepted|Received|Circulation\.?|Hypertension\.?|"
+    r"J Am Coll Cardiol\.?|JACC|Eur Heart J\.?|European Heart Journal|Can J Cardiol\.?|N Engl J Med|Lancet)"
+    r"\D{0,40}?((?:19|20)\d{2})(?!\d)", re.IGNORECASE)
+
+
+def _filename_year(stem: str) -> int | None:
+    """First 19xx/20xx year in the filename ("12006_Lipid" -> 2006, "jones-et-al-2025-..." -> 2025)."""
+    m = YEAR_RE.search(stem)
+    return int(m.group(1)) if m else None
+
+
+def _doc_year(pdf: Path, head_text: str = "") -> int | None:
+    """Publication year: from the filename, else the latest year the first pages give next to a copyright /
+    journal / published line, else the most common year on those pages."""
+    year = _filename_year(pdf.stem)
+    if year:
+        return year
+    stated = [int(y) for y in PUBLISHED_YEAR_RE.findall(head_text or "") if 1950 <= int(y) <= 2049]
+    if stated:
+        return max(stated)
+    years = [int(y) for y in YEAR_RE.findall(head_text or "")]
+    return Counter(years).most_common(1)[0][0] if years else None
 
 
 RCT_FILE_RE = re.compile(r"^RCT\b", re.IGNORECASE)
+# Words in a filename that mark a guideline-type document (guideline, consensus, statement, society name, ...)
+GUIDELINE_NAME_RE = re.compile(
+    r"guideline|statement|consensus|focused.?update|update|pathway|position|expert|definition|recommendation"
+    r"|\b(?:acc|aha|accf|esc|ccs|chep|esh|hrs|ase|scai|hfsa|canadian)\b"
+    r"|(?:acc|aha|esc|ccs)(?=[^a-z]|$)|(?<=[^a-z])(?:acc|aha|esc|ccs)",
+    re.IGNORECASE,
+)
+# Phrases on a document's first pages: guideline-type documents name their writing committee / task force and
+# their recommendation classes; research papers describe randomization and patients assigned to arms.
+GUIDELINE_TEXT_RE = re.compile(
+    r"practice guideline|guidelines? (?:for|on)|task force|writing (?:committee|group)|class of recommendation"
+    r"|level of evidence|scientific statement|consensus (?:statement|document)|expert consensus|position (?:paper|statement)"
+    r"|(?:strong|conditional|weak) recommendation|quality evidence|\bGRADE\b",
+    re.IGNORECASE,
+)
+STUDY_TEXT_RE = re.compile(r"randomly assigned|were randomi[sz]ed|placebo|trial registration|clinicaltrials\.gov",
+                           re.IGNORECASE)
+SIDECAR_STUDY = {"rct", "trial", "study", "randomized controlled trial", "cohort", "meta-analysis"}
+SIDECAR_GUIDELINE = {"guideline", "consensus", "statement", "scientific statement", "position paper", "pathway"}
 
 
-def _doc_type(pdf: Path) -> str:
-    """"study" for a trial paper, "guideline" for anything else (guidelines, scientific statements).
-    The clinic names trial papers "RCT <trial> for <condition> <year>.pdf" in chatbot/evidence."""
-    return "study" if RCT_FILE_RE.match(pdf.stem) else "guideline"
+def _sidecar_type(pdf: Path) -> str | None:
+    """"study" / "guideline" from a <pdf name>.json sidecar ("doc_type" or "study_design"), if there is one."""
+    sidecar = pdf.with_suffix(".json")
+    if not sidecar.is_file():
+        return None
+    try:
+        meta = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = str(meta.get("doc_type") or meta.get("study_design") or "").strip().lower()
+    if value in SIDECAR_STUDY:
+        return "study"
+    if value in SIDECAR_GUIDELINE:
+        return "guideline"
+    return None
+
+
+def _doc_type(pdf: Path, recommendations: int = 0, head_text: str = "") -> str:
+    """"study" for a trial or other research paper, "guideline" for guidelines, consensus documents and
+    scientific statements. In order:
+    1. "RCT <trial> for <condition> <year>.pdf" (how the clinic names trial papers) -> study
+    2. a sidecar <pdf name>.json with "doc_type" or "study_design" (rct, trial, guideline, ...) decides
+    3. recommendation rows were extracted -> guideline
+    4. the filename names a guideline-type document or a guideline society (ESC, ACC, AHA, CCS, ...) -> guideline
+    5. the first pages read like a guideline (task force, writing committee, level of evidence, ...) more than
+       like a trial (randomly assigned, placebo, ...) -> guideline
+    6. anything else (e.g. "01 - REDUCE-IT NEJM.pdf", "1nejmoa1600176.pdf") -> study
+    A sidecar fixes any file these rules get wrong: {"doc_type": "guideline"} or {"doc_type": "rct"}."""
+    if RCT_FILE_RE.match(pdf.stem):
+        return "study"
+    sidecar = _sidecar_type(pdf)
+    if sidecar:
+        return sidecar
+    if recommendations:
+        return "guideline"
+    if GUIDELINE_NAME_RE.search(pdf.stem):
+        return "guideline"
+    return _type_from_text(head_text)
+
+
+def _type_from_text(text: str) -> str:
+    """"guideline" when the text has more guideline phrases than trial phrases (and at least 2), else "study"."""
+    guideline = len(GUIDELINE_TEXT_RE.findall(text or ""))
+    study = len(STUDY_TEXT_RE.findall(text or ""))
+    return "guideline" if guideline >= 2 and guideline > study else "study"
+
+
+def _head_text(pdf: Path, pages: int = 3) -> str:
+    """Text of the first pages, for _doc_type."""
+    try:
+        with fitz.open(pdf) as doc:
+            return " ".join(doc[i].get_text() for i in range(min(pages, len(doc))))
+    except Exception:
+        return ""
 
 
 def _page_blocks(page) -> list[str]:
@@ -161,8 +311,17 @@ def _trim_to_sentence(text: str) -> str:
     return text[: m[-1].end()].strip() if m else text.strip()
 
 
-def _recommendations(stream: str, spans: list[tuple], is_esc: bool) -> list[dict]:
-    """Splits the cleaned document text into one record per guideline recommendation."""
+def _recommendations(stream: str, spans: list[tuple]) -> list[dict]:
+    """Splits the cleaned document text into one record per guideline recommendation.
+
+    Every detector runs on every document (no choice by filename), and each one only takes text that carries
+    an explicit grade in that guideline family's own format, so an informal "is recommended" sentence in the
+    discussion is never taken for a recommendation:
+      ACC/AHA table rows   "2b B-R 1. In patients with CCD, ..."
+      ESC table rows       "... may be considered.85 IIb A"        (only in documents with ESC "Class Level" tables)
+      older ACC/AHA        "Class I 1. ... (Level of Evidence: C)"
+      CCS / GRADE          "1. We recommend ... (Strong Recommendation; High-Quality Evidence)."
+    """
     def meta_at(pos):
         cur = spans[0]
         for sp in spans:
@@ -171,24 +330,37 @@ def _recommendations(stream: str, spans: list[tuple], is_esc: bool) -> list[dict
             cur = sp
         return cur  # (start, page_no, section, summary)
 
+    def add(pos, cor, loe, label, body, loose_layout=True):
+        # loose_layout: a format whose rows can catch a figure legend or table (old ACC/AHA, CCS); ACC/AHA
+        # table rows are reliable, so they are kept whole and not checked for recommendation wording
+        body = re.sub(r"\s+", " ", body).strip()
+        if loose_layout:
+            body = _last_sentences(body)
+        _, page, section, summary = meta_at(pos)
+        if summary or len(body) < 40 or (loose_layout and not REC_VERB_RE.search(body)):
+            return
+        recs.append({"page": page, "section": section, "cor": cor, "loe": loe,
+                     "text": f"Recommendation ({label}): {body}"})
+
     recs = []
-    if not is_esc:
-        starts = list(AHA_REC_RE.finditer(stream))
-        for i, m in enumerate(starts):
-            end = starts[i + 1].start() if i + 1 < len(starts) else len(stream)
-            body = stream[m.end(): min(end, m.end() + 1200)]
-            stop = AHA_REC_STOP_RE.search(body)
-            if stop:
-                body = body[: stop.start()]
-            body = _trim_to_sentence(body)
-            _, page, section, summary = meta_at(m.start())
-            if summary or len(body) < 40:
-                continue
-            cor = re.sub(r"\s+", " ", m.group("cor"))
-            loe = re.sub(r"\s+", " ", m.group("loe"))
-            recs.append({"page": page, "section": section, "cor": cor, "loe": loe,
-                         "text": f"Recommendation (COR {cor}, LOE {loe}): {body}"})
-    else:
+
+    # ACC/AHA table rows (2017 and later)
+    starts = list(AHA_REC_RE.finditer(stream))
+    for i, m in enumerate(starts):
+        end = starts[i + 1].start() if i + 1 < len(starts) else len(stream)
+        body = stream[m.end(): min(end, m.end() + 1200)]
+        stop = AHA_REC_STOP_RE.search(body)
+        if stop:
+            body = body[: stop.start()]
+        cor = re.sub(r"\s+", " ", m.group("cor"))
+        loe = re.sub(r"\s+", " ", m.group("loe"))
+        body = _trim_to_sentence(body)
+        if len(body) > AHA_ONE_SENTENCE_OVER:
+            body = _first_sentence(body)
+        add(m.start(), cor, loe, f"COR {cor}, LOE {loe}", body, loose_layout=False)
+
+    # ESC table rows
+    if len(ESC_TABLE_HEAD_RE.findall(stream)) >= 2:
         prev = 0
         for m in ESC_REC_END_RE.finditer(stream):
             body = stream[prev: m.start()]
@@ -201,11 +373,49 @@ def _recommendations(stream: str, spans: list[tuple], is_esc: bool) -> list[dict
                 cut = re.search(r"[.)]\d*\s+(?=[A-Z])", body)
                 body = body[cut.end():] if cut else body
             body = re.sub(r"^(?:New|Revised)\s+", "", body.strip())
-            _, page, section, summary = meta_at(m.start())
-            if summary or len(body) < 40 or not re.search(r"recommended|considered|should|may be|not", body):
+            if ESC_NARRATIVE_RE.search(body) or not re.search(r"recommended|considered|should|may be|not", body):
                 continue
-            recs.append({"page": page, "section": section, "cor": m.group("cor"), "loe": m.group("loe"),
-                         "text": f"Recommendation (Class {m.group('cor')}, Level {m.group('loe')}): {body.strip()}"})
+            add(m.start(), m.group("cor"), m.group("loe"), f"Class {m.group('cor')}, Level {m.group('loe')}", body,
+                loose_layout=False)
+
+    # Older ACC/AHA: "Class I" heading, numbered items ending "(Level of Evidence: B)"
+    prev, current = 0, None
+    for m in OLD_LOE_RE.finditer(stream):
+        segment = stream[prev: m.start()]
+        prev = m.end()
+        heads = list(OLD_CLASS_RE.finditer(segment))
+        if heads:
+            current = heads[-1].group("cor") + (f": {heads[-1].group('qual')}" if heads[-1].group("qual") else "")
+            segment = segment[heads[-1].end():]
+        elif len(segment) > 1500:
+            current = None  # far from the last class heading: another section, class unknown
+        items = list(ITEM_RE.finditer(segment))
+        if current is None or not items:
+            continue
+        loe = m.group("loe")
+        add(m.start(), current, loe, f"Class {current}, Level of Evidence {loe}", segment[items[-1].end():])
+
+    # CCS / GRADE: "We recommend ... (Strong Recommendation; High-Quality Evidence)"
+    prev = 0
+    for m in GRADE_RE.finditer(stream):
+        segment = stream[prev: m.start()]
+        prev = m.end()
+        marks = [x.end() for x in (list(ITEM_RE.finditer(segment))[-1:] + list(GRADE_HEAD_RE.finditer(segment))[-1:])]
+        if marks:
+            body = segment[max(marks):]
+        else:
+            verbs = list(GRADE_VERB_RE.finditer(segment))
+            body = segment[verbs[-1].start():] if verbs else ""
+        if not GRADE_VERB_RE.search(body) or len(body) > 1500:
+            continue
+        # Start at the sentence that holds "We recommend / we suggest": drops a figure legend caught before the
+        # item, keeps a lead-in such as "For individuals with ..., we suggest ..."
+        verb = GRADE_VERB_RE.search(body).start()
+        start = max(body.rfind(". ", 0, verb), body.rfind("; ", 0, verb))
+        body = body[start + 2:] if start != -1 else body
+        strength = m.group("strength").capitalize()
+        quality = re.sub(r"[\s-]+", " ", m.group("quality")).capitalize()
+        add(m.start(), strength, quality, f"{strength} recommendation, {quality}-quality evidence", body)
     return recs
 
 
@@ -273,7 +483,7 @@ def extract_chunks(pdf: Path, max_chars: int = 1200, overlap_chars: int = 200) -
     doc.close()
     chunks = [c for c in chunks if len(c["text"]) >= 80]
     seen = set()
-    for r in _recommendations(stream, spans, is_esc="ESC" in source):
+    for r in _recommendations(stream, spans):
         if r["text"] in seen:
             continue
         seen.add(r["text"])
@@ -297,6 +507,33 @@ def _chunk(source, year, page, section, text, pdf, labels=None, summary=False) -
     }
 
 
+def _content_keys(pdf: Path, head_text: str) -> list[str]:
+    """Keys that are equal for two copies of the same document: the file's bytes, and (for a copy saved again
+    with different bytes) the text of its first pages, when there is enough of it to be distinctive."""
+    keys = ["file:" + hashlib.sha256(pdf.read_bytes()).hexdigest()]
+    text = re.sub(r"\s+", " ", head_text or "").strip().lower()
+    if len(text) >= 1000:
+        keys.append("text:" + hashlib.sha256(text.encode("utf-8")).hexdigest())
+    return keys
+
+
+def unique_pdfs(pdfs: list[Path]) -> tuple[list[tuple[Path, str]], list[tuple[Path, Path]]]:
+    """([(pdf, first-pages text)] without duplicates, [(skipped duplicate, the copy kept)]). The first copy in
+    `pdfs` order is kept."""
+    kept, skipped, seen = [], [], {}
+    for pdf in pdfs:
+        head = _head_text(pdf)
+        keys = _content_keys(pdf, head)
+        first = next((seen[k] for k in keys if k in seen), None)
+        if first is not None:
+            skipped.append((pdf, first))
+            continue
+        for k in keys:
+            seen[k] = pdf
+        kept.append((pdf, head))
+    return kept, skipped
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--pdf-dir", nargs="+", default=[str(DEFAULT_PDF_DIR)],
@@ -310,15 +547,21 @@ def main():
     if not pdfs:
         raise SystemExit(f"No PDFs in {', '.join(args.pdf_dir)}")
 
+    unique, duplicates = unique_pdfs(pdfs)
+    for dup, kept in duplicates:
+        print(f"Skipping {dup.name}: same document as {kept.name}")
+
     all_chunks: list[dict] = []
-    for pdf in pdfs:
+    for pdf, head in unique:
         chunks = extract_chunks(pdf, max_chars=args.max_chars)
         pages = {c["page"] for c in chunks}
         kinds = Counter(c["kind"] for c in chunks)
-        doc_type = _doc_type(pdf)
+        doc_type = _doc_type(pdf, kinds.get("recommendation", 0), head)
+        year = _doc_year(pdf, head)
         for c in chunks:
             c["doc_type"] = doc_type
-        print(f"{pdf.name} [{doc_type}]: {len(chunks)} chunks from {len(pages)} pages {dict(kinds)}")
+            c["year"] = year
+        print(f"{pdf.name} [{doc_type}, {year or 'year ?'}]: {len(chunks)} chunks from {len(pages)} pages {dict(kinds)}")
         all_chunks.extend(chunks)
 
     if args.dry_run:
@@ -340,7 +583,7 @@ def main():
     with open(out / CHUNKS_FILE, "w", encoding="utf-8") as f:
         for c in all_chunks:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
-    print(f"Wrote {len(all_chunks)} chunks to {out}")
+    print(f"Wrote {len(all_chunks)} chunks from {len(unique)} PDFs to {out} ({len(duplicates)} duplicate PDFs skipped)")
 
 
 if __name__ == "__main__":
