@@ -22,11 +22,14 @@ PASSAGES = {
 }
 
 
+GDMT = {"action": "Start GDMT review", "addresses": "LVEF improved from 30% to 55%",
+        "reason": "HFimpEF: GDMT continued to prevent relapse", "verify": "", "cites": [1]}
+
+
 def answer_json(**overrides):
     data = {
         "direct_answer": "", "direct_answer_cites": [],
-        "suggestions": [{"action": "Continue GDMT", "addresses": "LVEF improved from 30% to 55%",
-                         "reason": "HFimpEF: GDMT continued to prevent relapse", "verify": "", "cites": [1]},
+        "suggestions": [GDMT,
                         {"action": "Reduce spironolactone to 12.5 mg", "addresses": "Spironolactone 50 mg", "cites": [1]},
                         {"action": "Review ivabradine", "addresses": "Ivabradine 5 mg daily", "cites": [3]}],
         "missing_data": ["Resting heart rate"],
@@ -79,9 +82,16 @@ def test_check_answer_drops_what_its_sources_do_not_back():
     answer = checks.parse_answer(answer_json())
     answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
     # kept: cites the eligible [1], numbers in the letter
-    assert [s["action"] for s in answer["suggestions"]] == ["Continue GDMT"]
+    assert [s["action"] for s in answer["suggestions"]] == ["Start GDMT review"]
     # 12.5 mg is in no source; [3] is neither eligible nor a recommendation with unconfirmed conditions
     assert any("12.5" in r for r in removed) and any("may meet" in r for r in removed)
+
+
+def test_suggestion_that_only_continues_the_plan_goes_to_in_line():
+    answer = checks.parse_answer(answer_json(suggestions=[{**GDMT, "action": "Continue GDMT"}, GDMT]))
+    answer, _ = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
+    assert [s["action"] for s in answer["suggestions"]] == ["Start GDMT review"]
+    assert answer["in_line"] == "Apixaban 5 mg twice daily continued; Continue GDMT."
 
 
 def test_unconfirmed_recommendation_becomes_a_suggestion_with_what_to_verify():
@@ -91,20 +101,19 @@ def test_unconfirmed_recommendation_becomes_a_suggestion_with_what_to_verify():
     ivabradine = [s for s in answer["suggestions"] if s["action"] == "Review ivabradine"][0]
     # added by code, so a suggestion from an unconfirmed recommendation never reads as confirmed
     assert ivabradine["verify"] == "Confirm in the chart: sinus rhythm; resting heart rate 70 bpm or more"
-    gdmt = answer["suggestions"][0]
-    assert gdmt["verify"] == ""
+    assert answer["suggestions"][0]["verify"] == ""
 
 
 def test_numbers_in_the_reason_are_checked_too():
     answer = checks.parse_answer(answer_json(suggestions=[
-        {"action": "Continue GDMT", "addresses": "LVEF", "reason": "cuts relapse by 44%", "cites": [1]}]))
+        {"action": "Start GDMT review", "addresses": "LVEF", "reason": "cuts relapse by 44%", "cites": [1]}]))
     answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
     assert answer["suggestions"] == [] and any("44" in r for r in removed)
 
 
 def test_citation_to_a_missing_passage_is_dropped():
     answer = checks.parse_answer(answer_json(suggestions=[
-        {"action": "Continue GDMT", "addresses": "LVEF", "reason": "trial support", "cites": [1, 9]}]))
+        {"action": "Start GDMT review", "addresses": "LVEF", "reason": "trial support", "cites": [1, 9]}]))
     answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
     assert answer["suggestions"] == [] and any("does not exist" in r for r in removed)
 
@@ -122,7 +131,7 @@ def test_verification_keeps_only_supported_and_fitting_statements():
     answer["suggestions"].append({**answer["suggestions"][0], "id": 9, "action": "Something else"})
     reply = json.dumps({"results": [{"id": "S1", "supported": True, "fits_patient": True}]})
     answer, removed = checks.apply_verification(answer, reply)
-    assert [s["action"] for s in answer["suggestions"]] == ["Continue GDMT"]  # S9 not in the reply: not verified
+    assert [s["action"] for s in answer["suggestions"]] == ["Start GDMT review"]  # S9 not in the reply: not verified
     assert len(removed) == 1
 
 
@@ -138,7 +147,7 @@ def test_render_puts_reason_and_verify_under_each_suggestion_and_sources_in_the_
     answer, removed = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER,
                                           unconfirmed={3: ["sinus rhythm"]})
     md, sources = checks.render(answer, PASSAGES)
-    assert ("1. Continue GDMT [1]\n   Why: HFimpEF: GDMT continued to prevent relapse\n"
+    assert ("1. Start GDMT review [1]\n   Why: HFimpEF: GDMT continued to prevent relapse\n"
             "2. Review ivabradine [2]\n   To verify: Confirm in the chart: sinus rhythm") in md
     # sources are not written in the answer; they go to the collapsible list, renumbered in order of use
     assert "Sources" not in md and "Letter items" not in md and "To verify\n" not in md
@@ -166,3 +175,23 @@ def test_reply_cut_off_by_the_length_limit_keeps_its_complete_part():
     assert (checks.parse_json(r'{"a": "say \"hi\" }", "b": [1, 2], "c": [{"x": 1}, {"y": "z')
             == {"a": 'say "hi" }', "b": [1, 2], "c": [{"x": 1}]})
     assert checks.parse_json("no json at all") is None
+
+
+def test_citations_inside_the_text_get_the_shown_numbers():
+    answer = checks.parse_answer(answer_json(suggestions=[
+        {**GDMT, "reason": "GDMT prevents relapse [1, 3]; see also [9]", "verify": "heart rate [3]"}]))
+    answer, _ = checks.check_answer(answer, PASSAGES, eligible={1}, letter=LETTER)
+    md, sources = checks.render(answer, PASSAGES)
+    # [1] is shown as [1], passage 3 becomes [2], the missing [9] is dropped
+    assert "Why: GDMT prevents relapse [1][2]; see also" in md and "To verify: heart rate [2]" in md
+    assert len(sources) == 2
+
+
+def test_compact_conditions_and_category_names():
+    reply = json.dumps({"recommendations": [
+        {"n": 1, "conditions": [["HFimpEF", "met", "LVEF improved from 30% to 55%"], ["risk category", "unknown", ""]]},
+        {"n": 2, "conditions": [["laboratory threshold", "unknown", ""]]}]})
+    s = checks.rec_statuses(reply, [1, 2], LETTER)
+    # a category name is not a condition: [1] is eligible, [2] has no real condition and stays unknown
+    assert s[1]["status"] == checks.ELIGIBLE and len(s[1]["conditions"]) == 1
+    assert s[2]["status"] == checks.UNKNOWN

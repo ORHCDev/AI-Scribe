@@ -18,7 +18,11 @@ summary. Accuracy comes before completeness: what cannot be checked is left out 
 
 """
 
+import json
 import logging
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 from chatbot.RAG import evidence_checks as checks
 from chatbot.RAG.guideline_search import (find_definitions, format_passages, page_ref, retrieve_guideline_passages,
@@ -44,15 +48,15 @@ MIN_RERANK_SCORE = 0.0
 # Definitions the selected recommendations point to ("risk-enhancing factors", "(Table 3)", "see Section 4.2.6"),
 # looked up in each recommendation's own guideline: one passage per reference, at most this many in all.
 MAX_DEFINITION_PASSAGES = 10
+# The condition check asks about this many recommendations per LLM call, all calls at the same time: one call
+# for all 20 was cut off by the server's reply length (about 3,500 characters: 9 of 20 checked, the rest unknown).
+CONDITION_BATCH = 5
 # Characters of a definition given to the condition check, and of a passage given to the verification
 DEFINITION_CHARS, VERIFY_PASSAGE_CHARS = 1500, 1500
-# Put at the top of the retrieved evidence.
-GUIDELINE_VERSION_RULE = (
-    "NOTE ON GUIDELINE VERSIONS: each passage shows the year its document was published. When guidelines "
-    "disagree on the same question, follow the most recently published one: give its recommendation, and say "
-    "that the older guideline's different recommendation is superseded (name both and their years). Use an "
-    "older guideline only for points no newer passage addresses, and say it is older."
-)
+# The general question about a patient ("What are the guideline recommendations for this patient?"): the
+# suggestions are the answer, so a separate direct answer is not shown
+GENERAL_QUESTION_RE = re.compile(r"recommendations?\b.*\b(?:this|the) patient|next steps?|what should (?:i|we) do",
+                                 re.IGNORECASE)
 # Print each run's queries and retrieved passages (source, page, kind, score; no passage text) to the console
 LOG_RETRIEVAL = True
 
@@ -94,9 +98,10 @@ With more topics than queries, merge related topics into one query rather than d
 medication question. Only topics that the question and the letter call for. No patient names or identifiers.
 
 Also list the CHECKLIST: every item in the letter the answer has to address, as short phrases copied from the
-letter: each problem / diagnosis ("problem"), each new or worsening symptom or exam finding ("symptom"), each
-abnormal result ("result") and each current medication with its dose ("medication"). Leave the checklist empty
-when there is no patient context.
+letter: each cardiovascular problem or one that changes cardiac treatment ("problem"; e.g. diabetes, kidney
+disease, sleep apnea; not unrelated history such as a hip replacement), each new or worsening symptom or exam
+finding ("symptom"), each abnormal result ("result"; the findings of one test as one item) and each current
+medication with its dose ("medication"). Leave the checklist empty when there is no patient context.
 
 Respond ONLY with JSON: {{"checklist": [{{"type": "problem", "text": "..."}}], "queries": ["...", "..."]}}"""
 
@@ -112,60 +117,24 @@ RECOMMENDATIONS (each with the definitions of the terms it uses, from the same g
 
 For each recommendation, list every condition it states about the patient: population, diagnosis, severity,
 rhythm, ejection fraction, risk category, laboratory threshold, current or previous treatment, absence of a
-contraindication. Use the definitions given to know what a term such as "very high risk" requires. For each
+contraindication. Only what the patient must have or be, never the treatment or test the recommendation
+proposes: for "Permanent pacing is indicated for symptoms directly attributable to sinus node dysfunction"
+the one condition is "symptoms directly attributable to sinus node dysfunction", not "permanent pacing is
+indicated". Use the definitions given to know what a term such as "very high risk" requires. For each
 condition give its status:
 - "met": the letter states it. Copy the exact words of the letter that show it into "evidence".
 - "not_met": the letter states the opposite. Copy the exact words of the letter into "evidence".
-- "unknown": the letter does not say. Never infer from what is usual, likely or typical.
+- "unknown": the letter does not say (evidence ""). Never infer from what is usual, likely or typical.
+Name each condition as the recommendation states it, in a few words (e.g. "LVEF 40% or less", "eGFR above
+30"), never a category name such as "risk category". Each evidence is the shortest exact quote that shows it.
 
-Respond ONLY with JSON:
-{{"recommendations": [{{"n": 1, "conditions": [{{"condition": "...", "status": "met", "evidence": "exact words from the letter"}}]}}]}}"""
+Respond ONLY with JSON, one [condition, status, evidence] list per condition:
+{{"recommendations": [{{"n": 1, "conditions": [["LVEF 40% or less", "met", "LVEF is 25%"], ["NYHA class II to IV", "unknown", ""]]}}]}}"""
 
 
 DEFAULT_ANSWER_PROMPT = """\
-You are a cardiology advisor helping a clinician decide the NEXT steps for a patient. Use ONLY the evidence
-below and the patient's letter. Accuracy comes before completeness: leave a point out rather than state
-anything the evidence does not support.
-
-YOUR TASK
-The letter's Assessment and Plan say what the clinician has already decided. Do NOT treat that plan as the
-answer and do not just confirm it: find what it does not cover - recommendations the patient meets but does
-not yet receive, drugs or doses to adjust or stop (including drugs whose indication no longer applies), tests
-or monitoring to order, and the evaluation of new symptoms or abnormal findings.
-
-RULES
-- Every suggestion must cite the guideline recommendation it comes from by its number. Discussion, definition
-  and study passages may be cited as support, never alone.
-- Prefer recommendations under ELIGIBLE RECOMMENDATIONS (the letter confirms all their conditions). One under
-  CONDITIONS NOT CONFIRMED may be a suggestion only when the letter makes it likely to apply; then "verify"
-  must say which of its conditions to confirm first.
-- reason: one or two sentences on why - what the cited recommendation says and which facts of the letter make
-  it apply; when a trial or study passage backs it, add its result in a few words and cite that passage too.
-  verify: what to check before acting (a condition, a dose, an interaction, a result, or a trial population
-  that differs from the patient); empty if nothing.
-- Do not suggest what the patient already receives; mention it in in_line.
-- Copy every number (dose, threshold, target, interval) from the cited passage or the letter.
-- When a recommendation depends on a simple point score (e.g. CHA2DS2-VASc, HAS-BLED), compute it from the
-  letter and name the items counted. Do not compute equation-based risk (PREVENT, pooled cohort equations,
-  SCORE2): put the estimate and its missing inputs in missing_data.
-- Follow the newest guideline when versions disagree.
-- Do not invent patient details.
-- Go through every item of the CHECKLIST; leave out items with nothing to suggest.
-- missing_data: facts the letter does not give that a recommendation needs (e.g. an LDL-C value, an aortic
-  diameter), not recommendations.
-- Keep the reply short: at most 8 suggestions, in your own words. Never copy whole recommendations; cite them
-  by number instead.
-- When the question asks something narrower (e.g. which trials fit this patient), answer it in direct_answer,
-  citing the passages.
-
-Respond ONLY with JSON:
-{{"direct_answer": "", "direct_answer_cites": [],
- "suggestions": [{{"action": "what to do", "addresses": "the item of the letter it addresses",
-                   "reason": "why (with the trial result if one backs it)", "verify": "what to check first, or empty",
-                   "cites": [1]}}],
- "missing_data": ["result or fact needed, and for which recommendation"],
- "in_line": "one short line: what the current plan already does right"}}
-Suggestions are numbered in the order you list them (first = 1), most important first.
+You are a cardiology advisor helping a clinician decide the NEXT steps for a patient. Read the question, the
+patient's letter and the evidence; your task and the reply format are at the end.
 
 USER QUESTION
 "{user_input}"
@@ -177,8 +146,43 @@ PATIENT CONTEXT (most recent letter from the selected patient's chart, or
 "(no patient context)" when no patient is selected)
 {patient_context}
 
-EVIDENCE
+EVIDENCE (each passage shows the year its document was published)
 {context}
+
+YOUR TASK
+Use ONLY the evidence above and the letter. Accuracy comes before completeness: leave a point out rather than
+state anything the evidence does not support. The letter's Assessment and Plan say what the clinician has
+already decided; do not just confirm it. Find what it does not cover: recommendations the patient meets but
+does not yet receive, drugs or doses to adjust or stop (including drugs whose indication no longer applies),
+tests or monitoring to order, and the evaluation of new symptoms or abnormal findings. Go through every item
+of the CHECKLIST.
+
+RULES
+- Every suggestion cites the guideline recommendation it comes from by its number; discussion, definition and
+  study passages only as support. Prefer ELIGIBLE RECOMMENDATIONS; one under CONDITIONS NOT CONFIRMED only
+  when the letter makes it likely to apply, and then "verify" says which conditions to confirm first.
+- reason: one or two sentences - what the cited recommendation says and which facts of the letter make it
+  apply; when a trial backs it, add its result in a few words and cite that passage too.
+- verify: what to check before acting (a condition, dose, interaction, result, or a trial population that
+  differs from the patient); empty if nothing.
+- What the patient already receives or does is not a suggestion: put it in in_line.
+- Copy every number (dose, threshold, target, interval) from the cited passage or the letter.
+- A simple point score (CHA2DS2-VASc, HAS-BLED) may be computed from the letter, naming the items counted.
+  Equation-based risk (PREVENT, pooled cohort equations, SCORE2): put it and its missing inputs in
+  missing_data.
+- When guidelines disagree, follow the most recent one.
+- missing_data: facts the letter does not give that a recommendation needs (e.g. an LDL-C value, an aortic
+  diameter), not recommendations.
+- At most 8 suggestions, most important first, in your own words; never copy whole recommendations.
+- direct_answer only for a narrower question (e.g. which trials fit this patient), with citations; leave it
+  empty when the question asks for recommendations or next steps for the patient.
+
+Respond ONLY with this JSON, no other text:
+{{"direct_answer": "", "direct_answer_cites": [],
+ "suggestions": [{{"action": "what to do", "addresses": "the item of the letter it addresses",
+                   "reason": "why", "verify": "what to check first, or empty", "cites": [1]}}],
+ "missing_data": ["fact needed, and for which recommendation"],
+ "in_line": "one short line: what the current plan already does right"}}
 """
 
 
@@ -194,8 +198,14 @@ STATEMENTS (each with the passages it cites)
 For each statement give:
 - "supported": true only if everything it says (what to do, for whom, numbers, strength) is in its cited
   passages or the letter. A faithful paraphrase is fine; anything added, generalized or changed is not.
-- "fits_patient": false if the letter shows the patient does not meet the cited recommendation's conditions,
-  or another condition or medication in the letter makes it inappropriate; otherwise true.
+- "fits_patient": false if
+  - the letter shows the patient does not meet the cited recommendation's conditions, or another condition or
+    medication in the letter makes it inappropriate;
+  - the letter shows the patient already receives it, has had it or has it planned (the same drug or drug
+    class, test or procedure; e.g. already on an SGLT2 inhibitor, an echo already planned);
+  - the cited recommendation or trial is for a population the letter shows the patient is not in (e.g. a
+    trial of LVEF 35% or less when the patient's LVEF is 55%).
+  Otherwise true. A suggestion to evaluate, test or confirm something the letter leaves open fits the patient.
 - "reason": a few words when either is false.
 
 Respond ONLY with JSON: {{"results": [{{"id": "S1", "supported": true, "fits_patient": true, "reason": ""}}]}}"""
@@ -310,11 +320,19 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             for d in defs:
                 text += f"\n    Definition of \"{d['defines']}\": {d['text'][:DEFINITION_CHARS]}"
             blocks.append(text)
-        reply = _ask(context, "evidence_rag_conditions", DEFAULT_CONDITIONS_PROMPT, "condition check",
-                     patient_context=patient_context, recommendations="\n\n".join(blocks))
-        if checks.parse_json(reply) is None:
-            _log_unreadable("condition check", reply)
-        return checks.rec_statuses(reply, numbers, patient_context)
+        batches = [list(range(i, min(i + CONDITION_BATCH, len(blocks)))) for i in range(0, len(blocks), CONDITION_BATCH)]
+
+        def check(batch):
+            reply = _ask(context, "evidence_rag_conditions", DEFAULT_CONDITIONS_PROMPT, "condition check",
+                         patient_context=patient_context, recommendations="\n\n".join(blocks[i] for i in batch))
+            data = checks.parse_json(reply)
+            if data is None:
+                _log_unreadable(f"condition check [{batch[0] + 1}-{batch[-1] + 1}]", reply)
+            return (data or {}).get("recommendations") or []
+
+        with ThreadPoolExecutor(max_workers=len(batches)) as pool:  # the calls run at the same time
+            found = [r for part in pool.map(check, batches) for r in part]
+        return checks.rec_statuses(json.dumps({"recommendations": found}), numbers, patient_context)
 
     @staticmethod
     def _log(queries: list[str], sections: list[tuple[str, list[dict]]], statuses: dict | None = None):
@@ -351,8 +369,6 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
                                      f'{", ".join(f"[{n}]" for n in d["for_rec"])}.) {d["text"]}'}
                        for d in definitions]
         sections = [
-            "SEARCH QUERIES: " + "; ".join(queries),
-            GUIDELINE_VERSION_RULE,
             "ELIGIBLE RECOMMENDATIONS (the letter confirms every condition)\n" + ("\n\n".join(eligible) or "(none)"),
             "CONDITIONS NOT CONFIRMED (a suggestion only with what to confirm in \"verify\")\n" + ("\n\n".join(unknown) or "(none)"),
             "GUIDELINE DISCUSSION (supporting text, not formal recommendations)\n"
@@ -387,9 +403,18 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         if not user_input.strip():
             return WorkflowResult(response="")
 
+        times, t0 = {}, time.perf_counter()
+
+        def lap(step):
+            nonlocal t0
+            times[step] = round(time.perf_counter() - t0, 1)
+            t0 = time.perf_counter()
+
         resolved_input = self._resolve_query(user_input, context)
         patient_context = self._patient_context(context)
+        lap("letter")
         checklist, queries = self._plan(resolved_input, patient_context, context)
+        lap("plan (LLM)")
 
         try:
             recs, discussion, study = self._search(queries)
@@ -397,8 +422,11 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             return WorkflowResult(response=(
                 f"The guideline / RCT index is not built yet ({e}). From src/FreeScribe.client run: "
                 "python -m chatbot.RAG.ingest_guidelines (it reads the PDFs in chatbot/evidence)"))
+        lap("search (local models)")
         definitions = self._definitions(recs, recs + discussion + study)
+        lap("definitions (local models)")
         statuses = self._conditions(recs, definitions, patient_context, context)
+        lap("condition check (LLM)")
         self._log(queries, [("guideline recommendations", recs), ("guideline discussion", discussion),
                             ("studies", study), ("definitions", definitions)], statuses)
 
@@ -418,6 +446,7 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
                       checklist="\n".join(f"C{i}. {c['text']} ({c['type']})" for i, c in enumerate(checklist, 1))
                       or "(none)",
                       context=evidence_text)
+        lap("prepare")
         reply = _ask(context, "evidence_rag_answer", DEFAULT_ANSWER_PROMPT, "answer", **fields)
         answer = checks.parse_answer(reply)
         if answer is None:  # one retry for a reply that is not JSON
@@ -434,9 +463,13 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         unconfirmed = {n: [c["condition"] for c in statuses[n]["conditions"] if c["status"] != "met"]
                        or ["that the patient meets the recommendation's conditions"]
                        for n in passages if n <= len(recs) and statuses[n]["status"] == checks.UNKNOWN}
+        if patient_context and GENERAL_QUESTION_RE.search(resolved_input):
+            answer["direct_answer"] = {"text": "", "cites": []}
         answer, removed = checks.check_answer(answer, passages, eligible, patient_context, unconfirmed)
+        lap("answer (LLM)")
         answer, not_verified = self._verify(answer, passages, patient_context, context)
         removed += not_verified
+        lap("verification (LLM)")
         if LOG_RETRIEVAL:
             print(f"[Evidence Rag] eligible recommendations: {sorted(eligible)}; removed {len(removed)} statement(s)")
             for r in removed:
@@ -455,4 +488,7 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             if summary:
                 metadata["evidence_summary"] = summary
                 metadata["evidence_demo_no"] = str(context.curr_demo or "").strip() or None
+        lap("summary (LLM)")
+        if LOG_RETRIEVAL:
+            print(f"[Evidence Rag] seconds per step: {times} - total {round(sum(times.values()), 1)}")
         return WorkflowResult(response=resp, sources=sources, metadata=metadata)

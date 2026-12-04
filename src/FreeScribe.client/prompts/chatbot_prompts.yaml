@@ -929,12 +929,12 @@ evidence_rag_queries: |
   medication question. Only topics that the question and the letter call for. No patient names or identifiers.
 
   Also list the CHECKLIST: every item in the letter the answer has to address, as short phrases copied from the
-  letter: each problem / diagnosis ("problem"), each new or worsening symptom or exam finding ("symptom"), each
-  abnormal result ("result") and each current medication with its dose ("medication"). Leave the checklist empty
-  when there is no patient context.
+  letter: each cardiovascular problem or one that changes cardiac treatment ("problem"; e.g. diabetes, kidney
+  disease, sleep apnea; not unrelated history such as a hip replacement), each new or worsening symptom or exam
+  finding ("symptom"), each abnormal result ("result"; the findings of one test as one item) and each current
+  medication with its dose ("medication"). Leave the checklist empty when there is no patient context.
 
   Respond ONLY with JSON: {{"checklist": [{{"type": "problem", "text": "..."}}], "queries": ["...", "..."]}}
-
 # EvidenceRAGWorkflow: each recommendation's conditions met / not met / unknown, with the letter's words
 evidence_rag_conditions: |
   You check whether a patient meets the conditions of guideline recommendations. You only read; you do not advise.
@@ -947,60 +947,23 @@ evidence_rag_conditions: |
 
   For each recommendation, list every condition it states about the patient: population, diagnosis, severity,
   rhythm, ejection fraction, risk category, laboratory threshold, current or previous treatment, absence of a
-  contraindication. Use the definitions given to know what a term such as "very high risk" requires. For each
+  contraindication. Only what the patient must have or be, never the treatment or test the recommendation
+  proposes: for "Permanent pacing is indicated for symptoms directly attributable to sinus node dysfunction"
+  the one condition is "symptoms directly attributable to sinus node dysfunction", not "permanent pacing is
+  indicated". Use the definitions given to know what a term such as "very high risk" requires. For each
   condition give its status:
   - "met": the letter states it. Copy the exact words of the letter that show it into "evidence".
   - "not_met": the letter states the opposite. Copy the exact words of the letter into "evidence".
-  - "unknown": the letter does not say. Never infer from what is usual, likely or typical.
+  - "unknown": the letter does not say (evidence ""). Never infer from what is usual, likely or typical.
+  Name each condition as the recommendation states it, in a few words (e.g. "LVEF 40% or less", "eGFR above
+  30"), never a category name such as "risk category". Each evidence is the shortest exact quote that shows it.
 
-  Respond ONLY with JSON:
-  {{"recommendations": [{{"n": 1, "conditions": [{{"condition": "...", "status": "met", "evidence": "exact words from the letter"}}]}}]}}
-
+  Respond ONLY with JSON, one [condition, status, evidence] list per condition:
+  {{"recommendations": [{{"n": 1, "conditions": [["LVEF 40% or less", "met", "LVEF is 25%"], ["NYHA class II to IV", "unknown", ""]]}}]}}
 # EvidenceRAGWorkflow: the answer as JSON (only eligible recommendations become suggestions)
 evidence_rag_answer: |
-  You are a cardiology advisor helping a clinician decide the NEXT steps for a patient. Use ONLY the evidence
-  below and the patient's letter. Accuracy comes before completeness: leave a point out rather than state
-  anything the evidence does not support.
-
-  YOUR TASK
-  The letter's Assessment and Plan say what the clinician has already decided. Do NOT treat that plan as the
-  answer and do not just confirm it: find what it does not cover - recommendations the patient meets but does
-  not yet receive, drugs or doses to adjust or stop (including drugs whose indication no longer applies), tests
-  or monitoring to order, and the evaluation of new symptoms or abnormal findings.
-
-  RULES
-  - Every suggestion must cite the guideline recommendation it comes from by its number. Discussion, definition
-    and study passages may be cited as support, never alone.
-  - Prefer recommendations under ELIGIBLE RECOMMENDATIONS (the letter confirms all their conditions). One under
-    CONDITIONS NOT CONFIRMED may be a suggestion only when the letter makes it likely to apply; then "verify"
-    must say which of its conditions to confirm first.
-  - reason: one or two sentences on why - what the cited recommendation says and which facts of the letter make
-    it apply; when a trial or study passage backs it, add its result in a few words and cite that passage too.
-    verify: what to check before acting (a condition, a dose, an interaction, a result, or a trial population
-    that differs from the patient); empty if nothing.
-  - Do not suggest what the patient already receives; mention it in in_line.
-  - Copy every number (dose, threshold, target, interval) from the cited passage or the letter.
-  - When a recommendation depends on a simple point score (e.g. CHA2DS2-VASc, HAS-BLED), compute it from the
-    letter and name the items counted. Do not compute equation-based risk (PREVENT, pooled cohort equations,
-    SCORE2): put the estimate and its missing inputs in missing_data.
-  - Follow the newest guideline when versions disagree.
-  - Do not invent patient details.
-  - Go through every item of the CHECKLIST; leave out items with nothing to suggest.
-  - missing_data: facts the letter does not give that a recommendation needs (e.g. an LDL-C value, an aortic
-    diameter), not recommendations.
-  - Keep the reply short: at most 8 suggestions, in your own words. Never copy whole recommendations; cite them
-    by number instead.
-  - When the question asks something narrower (e.g. which trials fit this patient), answer it in direct_answer,
-    citing the passages.
-
-  Respond ONLY with JSON:
-  {{"direct_answer": "", "direct_answer_cites": [],
-   "suggestions": [{{"action": "what to do", "addresses": "the item of the letter it addresses",
-                     "reason": "why (with the trial result if one backs it)", "verify": "what to check first, or empty",
-                     "cites": [1]}}],
-   "missing_data": ["result or fact needed, and for which recommendation"],
-   "in_line": "one short line: what the current plan already does right"}}
-  Suggestions are numbered in the order you list them (first = 1), most important first.
+  You are a cardiology advisor helping a clinician decide the NEXT steps for a patient. Read the question, the
+  patient's letter and the evidence; your task and the reply format are at the end.
 
   USER QUESTION
   "{user_input}"
@@ -1012,9 +975,43 @@ evidence_rag_answer: |
   "(no patient context)" when no patient is selected)
   {patient_context}
 
-  EVIDENCE
+  EVIDENCE (each passage shows the year its document was published)
   {context}
 
+  YOUR TASK
+  Use ONLY the evidence above and the letter. Accuracy comes before completeness: leave a point out rather than
+  state anything the evidence does not support. The letter's Assessment and Plan say what the clinician has
+  already decided; do not just confirm it. Find what it does not cover: recommendations the patient meets but
+  does not yet receive, drugs or doses to adjust or stop (including drugs whose indication no longer applies),
+  tests or monitoring to order, and the evaluation of new symptoms or abnormal findings. Go through every item
+  of the CHECKLIST.
+
+  RULES
+  - Every suggestion cites the guideline recommendation it comes from by its number; discussion, definition and
+    study passages only as support. Prefer ELIGIBLE RECOMMENDATIONS; one under CONDITIONS NOT CONFIRMED only
+    when the letter makes it likely to apply, and then "verify" says which conditions to confirm first.
+  - reason: one or two sentences - what the cited recommendation says and which facts of the letter make it
+    apply; when a trial backs it, add its result in a few words and cite that passage too.
+  - verify: what to check before acting (a condition, dose, interaction, result, or a trial population that
+    differs from the patient); empty if nothing.
+  - What the patient already receives or does is not a suggestion: put it in in_line.
+  - Copy every number (dose, threshold, target, interval) from the cited passage or the letter.
+  - A simple point score (CHA2DS2-VASc, HAS-BLED) may be computed from the letter, naming the items counted.
+    Equation-based risk (PREVENT, pooled cohort equations, SCORE2): put it and its missing inputs in
+    missing_data.
+  - When guidelines disagree, follow the most recent one.
+  - missing_data: facts the letter does not give that a recommendation needs (e.g. an LDL-C value, an aortic
+    diameter), not recommendations.
+  - At most 8 suggestions, most important first, in your own words; never copy whole recommendations.
+  - direct_answer only for a narrower question (e.g. which trials fit this patient), with citations; leave it
+    empty when the question asks for recommendations or next steps for the patient.
+
+  Respond ONLY with this JSON, no other text:
+  {{"direct_answer": "", "direct_answer_cites": [],
+   "suggestions": [{{"action": "what to do", "addresses": "the item of the letter it addresses",
+                     "reason": "why", "verify": "what to check first, or empty", "cites": [1]}}],
+   "missing_data": ["fact needed, and for which recommendation"],
+   "in_line": "one short line: what the current plan already does right"}}
 # EvidenceRAGWorkflow: each statement supported by its cited passages and fitting the patient
 evidence_rag_verify: |
   You verify statements from a cardiology answer against their sources. You do not add anything.
@@ -1028,9 +1025,14 @@ evidence_rag_verify: |
   For each statement give:
   - "supported": true only if everything it says (what to do, for whom, numbers, strength) is in its cited
     passages or the letter. A faithful paraphrase is fine; anything added, generalized or changed is not.
-  - "fits_patient": false if the letter shows the patient does not meet the cited recommendation's conditions,
-    or another condition or medication in the letter makes it inappropriate; otherwise true.
+  - "fits_patient": false if
+    - the letter shows the patient does not meet the cited recommendation's conditions, or another condition or
+      medication in the letter makes it inappropriate;
+    - the letter shows the patient already receives it, has had it or has it planned (the same drug or drug
+      class, test or procedure; e.g. already on an SGLT2 inhibitor, an echo already planned);
+    - the cited recommendation or trial is for a population the letter shows the patient is not in (e.g. a
+      trial of LVEF 35% or less when the patient's LVEF is 55%).
+    Otherwise true. A suggestion to evaluate, test or confirm something the letter leaves open fits the patient.
   - "reason": a few words when either is false.
 
   Respond ONLY with JSON: {{"results": [{{"id": "S1", "supported": true, "fits_patient": true, "reason": ""}}]}}
-
