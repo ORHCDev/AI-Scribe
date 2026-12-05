@@ -16,7 +16,7 @@ import json
 import re
 
 ELIGIBLE, UNKNOWN, EXCLUDED = "eligible", "unknown", "excluded"
-CHECKLIST_TYPES = ("problem", "symptom", "result", "medication")
+CHECKLIST_TYPES = ("problem", "symptom", "result", "medication", "lifestyle")
 
 
 def parse_json(text: str) -> dict | None:
@@ -104,6 +104,91 @@ def parse_plan(text: str, max_queries: int) -> tuple[list[dict], list[str]]:
             queries.append(q)
     return checklist, queries[:max_queries]
 
+
+
+# Words that say how much or when, not what: an item is not covered by a query that shares only these
+_COVERAGE_STOP = {"severe", "moderate", "mild", "chronic", "acute", "new", "low", "high", "elevated", "reduced",
+                  "continued", "current", "daily", "with", "from", "without", "history", "patient", "left", "right",
+                  "upon", "after", "each", "since", "recent", "persistent", "paroxysmal", "occasional", "mild-moderate",
+                  "heart", "rate", "blood", "level", "value", "shows", "noted"}  # in almost every query
+# Guideline wording for common risk factors, so their query finds the recommendation rather than the word
+_COVERAGE_WORDING = [
+    (re.compile(r"alcohol|drink|beer|wine", re.I), "alcohol reduction"),
+    (re.compile(r"smok|tobacco|vap|cigar", re.I), "smoking cessation"),
+    (re.compile(r"obes|overweight|weight gain|\bbmi\b", re.I), "weight loss obesity"),
+    (re.compile(r"sedentary|inactiv|exercise|physical activity", re.I), "physical activity exercise"),
+    (re.compile(r"sleep apn|\bosa\b", re.I), "obstructive sleep apnea treatment CPAP"),
+    # a vital sign: the number is the finding, so the query names it
+    (re.compile(r"tachycard|(?:heart rate|\bhr\b|pulse)\D{0,15}\b(?:1\d\d)\b", re.I), "sinus tachycardia"),
+    (re.compile(r"bradycard|(?:heart rate|\bhr\b|pulse)\D{0,15}\b(?:[2-4]\d)\b", re.I), "sinus bradycardia"),
+]
+# Letter shorthand (and its spelling slips) spelled out, so "a-fib" is covered by "atrial fibrillation"
+_COVERAGE_SYNONYMS = [
+    (re.compile(r"\ba-?fib\b|\baf\b", re.I), "atrial fibrillation"),
+    (re.compile(r"\bhe?f-?ref\b", re.I), "hfref heart failure reduced ejection fraction"),
+    (re.compile(r"\bhf\b|\bchf\b", re.I), "heart failure"),
+    (re.compile(r"\bosa\b", re.I), "sleep apnea"),
+    (re.compile(r"\bmr\b", re.I), "mitral regurgitation"),
+    (re.compile(r"\bt2dm?\b|\bdm\b", re.I), "diabetes"),
+    (re.compile(r"\bhtn\b", re.I), "hypertension"),
+    (re.compile(r"\bcad\b", re.I), "coronary artery disease"),
+    (re.compile(r"\bckd\b", re.I), "chronic kidney disease"),
+]
+COVERAGE_TYPES = ("lifestyle", "problem", "symptom", "result")  # in this order of priority; not medications
+
+
+def _content_words(text: str) -> list[str]:
+    for rx, full in _COVERAGE_SYNONYMS:
+        text = rx.sub(full, str(text or ""))
+    words = re.findall(r"[a-z][a-z0-9-]+", str(text or "").lower())
+    return [w for w in words if (len(w) >= 4 or w in {"af", "hf", "mr", "osa", "ckd", "cad", "ldl", "bnp"})
+            and w not in _COVERAGE_STOP]
+
+
+def uncovered_items(checklist: list[dict], queries: list[str]) -> list[dict]:
+    """Checklist items (not medications) that no query is about: fewer than half of the item's content words
+    appear, by their first 4 letters, in any query. Their recommendations were never searched for, so a
+    suggestion about them could only cite the wrong recommendation (measured: sleep apnea, obesity, alcohol)."""
+    def stems(words):
+        return {w[:4] for w in words}
+    query_stems = [stems(_content_words(q)) for q in queries]
+    out = []
+    for item in checklist:
+        if item["type"] not in COVERAGE_TYPES:
+            continue
+        wording = next((w for rx, w in _COVERAGE_WORDING if rx.search(item["text"])), None)
+        # covered when a query is about the item in its own words or in the guideline's ("heart rate 111" is
+        # about sinus tachycardia)
+        ways = [w for w in (stems(_content_words(item["text"])), stems(_content_words(wording or ""))) if w]
+        if ways and not any(len(w & q) * 2 >= len(w) for w in ways for q in query_stems):
+            out.append(item)
+    return sorted(out, key=lambda i: COVERAGE_TYPES.index(i["type"]))
+
+
+def coverage_queries(items: list[dict], checklist: list[dict], limit: int) -> list[str]:
+    """One query per uncovered item, at most `limit`: lifestyle items merged into one with the patient's main
+    condition (the first problem), each in guideline wording where known."""
+    main = next((c["text"] for c in checklist if c["type"] == "problem"), "")
+    anchor = re.sub(r"\bhe?f-?ref\b", "HFrEF", re.sub(r"\ba-?fib\b", "atrial fibrillation", main, flags=re.I),
+                    flags=re.I)
+    lifestyle, others = [], []
+    for item in items:
+        wording = next((w for rx, w in _COVERAGE_WORDING if rx.search(item["text"])), None)
+        if item["text"] == main or (item["type"] == "lifestyle" and not wording):
+            continue  # the main condition anchors every query; a lifestyle item that is not a known risk factor
+            # (e.g. "careful monitoring of salt intake") needs no recommendation of its own
+        if item["type"] == "lifestyle" or (wording and "sleep apnea" not in wording and item["type"] == "problem"):
+            lifestyle.append(wording or item["text"])
+        else:
+            others.append(f"{wording or item['text']} evaluation management")  # the main condition can be
+            # unrelated to a symptom or result (measured: "shortness of breath ... dyslipidemia")
+    out = []
+    if lifestyle:
+        out.append(" ".join(dict.fromkeys(lifestyle)) + (f" {anchor}" if anchor else ""))
+    for q in others:
+        if q not in out:
+            out.append(q)
+    return out[:limit]
 
 # ── Conditions of each recommendation ──────────────────────────────────────────────────────────────────────
 def _norm(text: str) -> str:
@@ -225,12 +310,24 @@ def numbers(text: str) -> set[str]:
     return {str(float(m.group(1))) for m in _NUMBER_RE.finditer(text)}
 
 
+# mmol/L <-> mg/dL (and umol/L for creatinine): the letter gives mmol/L and US guidelines mg/dL, so a value
+# converted from either side is the same value (measured: LDL 4.38 mmol/L written as 169 mg/dL was removed)
+_UNIT_FACTORS = (38.67, 88.57, 88.4, 18.0)  # cholesterol, triglycerides, creatinine, glucose
+
+
+def _converted(x: float, have: set[float]) -> bool:
+    return any(abs(x - y * f) <= 0.015 * x or abs(x - y / f) <= 0.015 * x
+               for y in have if y for f in _UNIT_FACTORS)
+
+
 def unsupported_numbers(statement: str, sources: list[str]) -> set[str]:
-    """Numbers in the statement that none of the sources (cited passages, the letter) contains."""
+    """Numbers in the statement that none of the sources (cited passages, the letter) contains, as given or
+    converted between mmol/L and mg/dL."""
     have = set()
     for s in sources:
         have |= {str(float(m.group(1))) for m in _NUMBER_RE.finditer(s or "")}
-    return numbers(statement) - have
+    values = {float(h) for h in have}
+    return {n for n in numbers(statement) - have if not (float(n) and _converted(float(n), values))}
 
 
 def passage_text(p: dict) -> str:

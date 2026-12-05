@@ -281,3 +281,70 @@ def test_trial_not_fit_reason_that_did_not_hold_is_left_to_the_doctor():
     md, sources = checks.render_trials([], passages, undecided)
     assert "### Not decided, check by hand\n- RCT CASTLE AF: the letter does not settle NYHA class II to IV [1]" in md
     assert len(sources) == 1
+
+
+def test_lifestyle_items_are_kept_in_the_checklist():
+    checklist, _ = checks.parse_plan(json.dumps({"checklist": [{"type": "lifestyle", "text": "drinks 3 beers daily"},
+                                                               {"type": "problem", "text": "atrial fibrillation"}],
+                                                 "queries": ["alcohol atrial fibrillation"]}), 6)
+    assert [c["type"] for c in checklist] == ["lifestyle", "problem"]
+
+
+# Letter 2's checklist and the plan's queries in one of its runs
+COVERAGE_CHECKLIST = [{"type": t, "text": x} for t, x in [
+    ("problem", "HFrEF"), ("problem", "paroxysmal a-fib"), ("problem", "type II diabetes"),
+    ("problem", "severe sleep apnea"), ("problem", "obese"), ("problem", "moderate mitral regurgitation"),
+    ("symptom", "leg pain"), ("result", "EF 25-30%"), ("medication", "apixaban 5 mg b.i.d"),
+    ("lifestyle", "continued alcohol use")]]
+COVERAGE_QUERIES = ["guideline recommendations HFrEF atrial fibrillation management",
+                    "pharmacological therapy HFrEF with type 2 diabetes and obesity",
+                    "management of moderate mitral regurgitation in HFrEF"]
+
+
+def test_uncovered_checklist_items_get_their_own_query():
+    items = checks.uncovered_items(COVERAGE_CHECKLIST, COVERAGE_QUERIES)
+    texts = [i["text"] for i in items]
+    # covered: HFrEF, diabetes, obese (obesity), mitral regurgitation; medications are never checked
+    assert "severe sleep apnea" in texts and "continued alcohol use" in texts and "leg pain" in texts
+    assert not {"HFrEF", "type II diabetes", "obese", "moderate mitral regurgitation", "apixaban 5 mg b.i.d"} & set(texts)
+    assert texts[0] == "continued alcohol use"  # lifestyle first
+    queries = checks.coverage_queries(items, COVERAGE_CHECKLIST, 3)
+    assert queries[0] == "alcohol reduction HFrEF"
+    assert "obstructive sleep apnea treatment CPAP evaluation management" in queries
+    assert len(queries) <= 3
+
+
+def test_covered_checklist_needs_no_extra_query():
+    queries = COVERAGE_QUERIES + ["sleep apnea treatment heart failure", "alcohol leg pain paroxysmal a-fib EF"]
+    assert checks.uncovered_items(COVERAGE_CHECKLIST, queries) == []
+
+
+def test_letter_shorthand_counts_as_covered():
+    checklist = [{"type": "problem", "text": "HefREF"}, {"type": "problem", "text": "paroxysmal a-fib"},
+                 {"type": "problem", "text": "severe sleep apnea"}]
+    items = checks.uncovered_items(checklist, ["HFrEF atrial fibrillation management"])
+    assert [i["text"] for i in items] == ["severe sleep apnea"]
+    assert checks.coverage_queries(items, checklist, 3) == [
+        "obstructive sleep apnea treatment CPAP evaluation management"]
+
+
+def test_coverage_skips_the_main_condition_and_healthy_habits():
+    checklist = [{"type": "problem", "text": "non-ischemic cardiomyopathy"},
+                 {"type": "lifestyle", "text": "careful monitoring of water and salt intake"},
+                 {"type": "lifestyle", "text": "smokes half a pack a day"}]
+    items = checks.uncovered_items(checklist, ["heart failure improved ejection fraction"])
+    assert checks.coverage_queries(items, checklist, 3) == ["smoking cessation non-ischemic cardiomyopathy"]
+
+
+def test_fast_heart_rate_is_searched_as_tachycardia():
+    checklist = [{"type": "problem", "text": "dyslipidemia"}, {"type": "symptom", "text": "Heart rate was 111 BPM"}]
+    items = checks.uncovered_items(checklist, ["dyslipidemia LDL goal", "heart failure management"])
+    assert checks.coverage_queries(items, checklist, 3) == ["sinus tachycardia evaluation management"]
+    assert checks.uncovered_items(checklist, ["sinus tachycardia evaluation", "dyslipidemia"]) == []
+
+
+def test_numbers_converted_between_units_are_supported():
+    letter = "LDL - 4.38 mmol/L"
+    assert checks.unsupported_numbers("LDL-C of 169 mg/dL", [letter]) == set()
+    assert checks.unsupported_numbers("LDL-C of 1.8 mmol/L (70 mg/dL)", ["LDL-C <70 mg/dL"]) == set()
+    assert checks.unsupported_numbers("LDL-C of 250 mg/dL", [letter]) == {"250.0"}

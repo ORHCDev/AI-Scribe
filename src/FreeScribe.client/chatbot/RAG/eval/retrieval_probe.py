@@ -36,7 +36,8 @@ DEFAULT_SHOW = 20
 DEFAULT_OUT = "retrieval_probe.csv"
 
 # The workflow's current numbers. Read from the code when it imports; these copies are the fallback.
-CURRENT = {"candidates": 40, "rec": 4, "discussion": 1, "study": 2, "rec_per_guideline": 3,
+CURRENT = {"candidates_rec": 40, "candidates_discussion": 30, "candidates_study": 20,
+           "rec": 4, "discussion": 1, "study": 2, "rec_per_guideline": 3,
            "per_source_cap": 5, "min_score": 0.0}
 
 # (category, doc_type, kinds) as EvidenceRAGWorkflow._search asks for them
@@ -55,11 +56,11 @@ def _current_numbers() -> dict:
     try:
         from chatbot.RAG import guideline_search as gs
         from chatbot.Workflows import EvidenceRAGWorkflow as w
-        nums.update(rec=w.REC_PER_QUERY, discussion=w.DISCUSSION_PER_QUERY, study=w.STUDY_PER_QUERY,
+        nums.update(candidates_rec=w.REC_CANDIDATES, candidates_discussion=w.DISCUSSION_CANDIDATES,
+                    candidates_study=w.STUDY_CANDIDATES, rec=w.REC_PER_QUERY, discussion=w.DISCUSSION_PER_QUERY,
+                    study=w.STUDY_PER_QUERY,
                     rec_per_guideline=w.REC_PER_GUIDELINE, min_score=w.MIN_RERANK_SCORE,
                     per_source_cap=gs.PER_SOURCE_CAP)
-        import inspect
-        nums["candidates"] = inspect.signature(gs.retrieve_guideline_passages).parameters["candidates"].default
     except Exception as e:  # the workflow imports app modules; the copies above still apply
         print(f"(using the built-in copy of the workflow's numbers: {e})", file=sys.stderr)
     return nums
@@ -85,8 +86,8 @@ def _selected_now(ranked: list[dict], category: str, nums: dict) -> dict[int, st
     cap = nums["rec_per_guideline"] if category == "rec" else nums["per_source_cap"]
     result, per_source, taken = {}, {}, 0
     for h in ranked:
-        if h["vector_rank"] > nums["candidates"]:
-            result[h["id"]] = f"outside the {nums['candidates']} vector candidates"
+        if h["vector_rank"] > nums[f"candidates_{category}"]:
+            result[h["id"]] = f"outside the {nums[f'candidates_{category}']} vector candidates"
         elif h["score"] < nums["min_score"]:
             result[h["id"]] = f"score below {nums['min_score']}"
         elif taken >= quota:
@@ -158,7 +159,8 @@ def score(args):
     marked = [r for r in rows if str(r.get("relevant") or "").strip().lower() in {"1", "y", "yes", "x", "true"}]
     if not marked:
         raise SystemExit("No rows marked relevant (put 1 in the 'relevant' column).")
-    print(f"Workflow now: candidates {nums['candidates']}, per query rec {nums['rec']} / discussion "
+    print(f"Workflow now: candidates rec {nums['candidates_rec']} / discussion {nums['candidates_discussion']} / study "
+          f"{nums['candidates_study']}, per query rec {nums['rec']} / discussion "
           f"{nums['discussion']} / study {nums['study']}, rec per guideline {nums['rec_per_guideline']}\n")
 
     for category in [c for c, _, _ in CATEGORIES]:
@@ -170,16 +172,17 @@ def score(args):
         vector_ranks = sorted(int(r["vector_rank"]) for r in rel)
         print(f"{category}: {len(rel)} relevant, {len(rel) - len(missed)} passed on now, {len(missed)} missed")
         print(f"  rerank ranks of relevant passages: {rerank_ranks}  (quota now {nums[category]})")
-        print(f"  vector ranks of relevant passages: {vector_ranks}  (candidates now {nums['candidates']})")
+        print(f"  vector ranks of relevant passages: {vector_ranks}  (candidates now {nums[f'candidates_{category}']})")
         # per query: how many relevant passages, and the deepest one
         per_query = {}
         for r in rel:
             per_query.setdefault((r["case"], r["query"]), []).append(int(r["rerank_rank"]))
         print(f"  quota that would reach every relevant passage of a query: max {max(max(v) for v in per_query.values())}"
               f", median {sorted(max(v) for v in per_query.values())[len(per_query) // 2]} over {len(per_query)} queries")
-        beyond = [r for r in rel if int(r["vector_rank"]) > nums["candidates"]]
+        cand = nums[f"candidates_{category}"]
+        beyond = [r for r in rel if int(r["vector_rank"]) > cand]
         if beyond:
-            print(f"  {len(beyond)} relevant passage(s) are outside the {nums['candidates']} vector candidates: "
+            print(f"  {len(beyond)} relevant passage(s) are outside the {cand} vector candidates: "
                   f"raise candidates to at least {max(int(r['vector_rank']) for r in beyond)}")
         for r in missed:
             print(f"    missed: [{r['case']}] {r['query'][:50]} | {r['source'][:50]} p.{r['page']} - rerank rank "

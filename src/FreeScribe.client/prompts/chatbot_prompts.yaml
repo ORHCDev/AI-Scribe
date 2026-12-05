@@ -925,14 +925,19 @@ evidence_rag_queries: |
      heart failure with atrial fibrillation, kidney disease): one query for the combination itself (e.g.
      "antithrombotic therapy atrial fibrillation chronic coronary disease after PCI oral anticoagulation
      aspirin"), because guidelines have specific recommendations for such patients.
+  6. Lifestyle risk factors the letter mentions as current (alcohol use, smoking or vaping, physical inactivity,
+     excess weight): merge them into one query about them in this patient's condition (e.g. "alcohol
+     reduction smoking cessation physical activity atrial fibrillation heart failure").
   With more topics than queries, merge related topics into one query rather than drop a symptom or a
   medication question. Only topics that the question and the letter call for. No patient names or identifiers.
 
   Also list the CHECKLIST: every item in the letter the answer has to address, as short phrases copied from the
   letter: each cardiovascular problem or one that changes cardiac treatment ("problem"; e.g. diabetes, kidney
   disease, sleep apnea; not unrelated history such as a hip replacement), each new or worsening symptom or exam
-  finding ("symptom"), each abnormal result ("result"; the findings of one test as one item) and each current
-  medication with its dose ("medication"). Leave the checklist empty when there is no patient context.
+  finding ("symptom"; e.g. a resting heart rate over 100 or under 50, low blood pressure), each abnormal result ("result"; the findings of one test as one item; only a value the letter calls
+  abnormal or one clearly outside the usual range, in the letter's own words - never add "low" or "high"), each current
+  medication with its dose ("medication") and each current lifestyle risk factor the letter mentions ("lifestyle";
+  e.g. drinks alcohol daily, smokes, sedentary; not "non-smoker"). Leave the checklist empty when there is no patient context.
 
   Respond ONLY with JSON: {{"checklist": [{{"type": "problem", "text": "..."}}], "queries": ["...", "..."]}}
 # EvidenceRAGWorkflow: each recommendation's conditions met / not met / unknown, with the letter's words
@@ -996,6 +1001,12 @@ evidence_rag_answer: |
   - verify: what to check before acting (a condition, dose, interaction, result, or a trial population that
     differs from the patient); empty if nothing.
   - What the patient already receives or does is not a suggestion: put it in in_line.
+  - action is something to do for the patient (start, stop, change, order, refer, counsel). A condition to
+    confirm is not an action: it goes in that suggestion's verify, or in missing_data.
+  - Before suggesting a drug or dose, read the letter's current dose and its allergies and intolerances: never
+    suggest a dose the patient already takes, nor one the letter says caused a problem (e.g. a higher dose that
+    worsened kidney function); never suggest what a recommendation reserves for symptoms or findings the letter
+    says are absent.
   - Copy every number (dose, threshold, target, interval) from the cited passage or the letter.
   - A simple point score (CHA2DS2-VASc, HAS-BLED) may be computed from the letter, naming the items counted.
     Equation-based risk (PREVENT, pooled cohort equations, SCORE2): put it and its missing inputs in
@@ -1033,7 +1044,10 @@ evidence_rag_verify: |
       class, test or procedure; e.g. already on an SGLT2 inhibitor, an echo already planned);
     - the cited recommendation or trial is for a population the letter shows the patient is not in (e.g. a
       trial of LVEF 35% or less when the patient's LVEF is 55%).
-    Otherwise true. A suggestion to evaluate, test or confirm something the letter leaves open fits the patient.
+    Otherwise true. Only what the letter states counts: a condition it does not give (a risk score, a lab not
+    reported) never makes fits_patient false, above all when the statement says to confirm it first. A
+    suggestion to evaluate, test or confirm something the letter leaves open fits the patient; a diagnosis the
+    letter calls untreated has not had its treatment.
     For a trial (id T1, T2, ...), fits_patient is only whether the patient matches the trial's population;
     already receiving the trial's treatment does not make it false.
   - "reason": a few words when either is false.

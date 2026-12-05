@@ -4,7 +4,7 @@ EvidenceRAGWorkflow: evidence_search with the semantic guideline / RCT index ins
 Like EvidenceWorkflow: the selected patient's latest letter as patient context and the same 255-character
 summary. Accuracy comes before completeness: what cannot be checked is left out of the answer.
 
-  1. plan        LLM: checklist of the letter's items (problems, symptoms, results, medications) + queries
+  1. plan        LLM: checklist of the letter's items (problems, symptoms, results, medications, lifestyle) + queries
   2. retrieval   semantic index: recommendations, discussion and studies per query, then the definitions the
                  recommendations use (terms, tables, sections, glossary) from the same guideline
   3. conditions  LLM: each recommendation's conditions met / not met / unknown, with the letter's own words
@@ -18,6 +18,7 @@ summary. Accuracy comes before completeness: what cannot be checked is left out 
 
 """
 
+import copy
 import json
 import logging
 import re
@@ -30,9 +31,24 @@ from chatbot.RAG.guideline_search import (find_definitions, format_passages, pag
 from chatbot.Workflows.EvidenceWorkflow import EvidenceWorkflow
 from chatbot.Workflows.Workflow import WorkflowContext, WorkflowResult, workflow
 
-# Up to 6 queries: the main conditions, plus new symptoms, abnormal results and medications whose indication
-# may have changed (each gets its own query, see DEFAULT_QUERY_PROMPT)
-MAX_QUERIES = 6
+# Up to 8 queries: the main conditions, plus new symptoms, abnormal results, medications whose indication
+# may have changed and lifestyle risk factors (each gets its own query, see DEFAULT_QUERY_PROMPT)
+MAX_QUERIES = 8
+# Vector (MedEmbed) candidates per query that MedCPT reranks, per kind; the rerank is most of the search time.
+# Recommendations keep 40: relevant ones sat as deep as vector rank 38 (retrieval probe, 83 selected; 11% lost
+# at 30). Studies: the deepest relevant one was rank 16. Discussion: 30 changed about a quarter of the picks.
+# 90 per query instead of 120, so 8 queries cost about what 6 did.
+REC_CANDIDATES, DISCUSSION_CANDIDATES, STUDY_CANDIDATES = 40, 30, 20
+# Checklist items (problems, symptoms, results, lifestyle) that no query is about get a query of their own, at
+# most this many, recommendations only (40 candidates each, about half the cost of a full query): without one a
+# suggestion about them could only cite the wrong recommendation, and verification removed it (letter 2: sleep
+# apnea, obesity, alcohol)
+MAX_COVERAGE_QUERIES = 3
+# Every LLM call at temperature 0: the same letter then gets the same plan, and so the same answer (measured: the
+# default 0.1 gave two different plans in three runs of one letter, with different suggestions)
+EVIDENCE_RAG_TEMPERATURE = 0.0
+# Trial mode searches with the checklist items plus at most this many of the plan's queries
+TRIAL_PLAN_QUERIES = 6
 # Separate quotas per query, so recommendations and discussion never compete: long discussion passages that
 # repeat the query's words outrank a short recommendation row when they are ranked together (measured: the
 # 2025 BP guideline's hypokalemia screening recommendation fell from rank 1-3 to outside the top 8).
@@ -40,7 +56,7 @@ REC_PER_QUERY, DISCUSSION_PER_QUERY, STUDY_PER_QUERY = 4, 1, 2
 MAX_REC_PASSAGES, MAX_DISCUSSION_PASSAGES, MAX_STUDY_PASSAGES = 20, 6, 8
 # At most this many of a query's recommendations from one guideline, so another guideline (often a newer or older
 # version) on the same question still gets a slot. Per query only: one guideline can give up to 3 per query, so
-# up to 18 in all across 6 queries.
+# up to 24 across 8 queries before the cap of MAX_REC_PASSAGES.
 REC_PER_GUIDELINE = 3
 # Passages that MedCPT scores below this (raw logit, after the kind boost) are left out rather than used to fill
 # a quota: real matches score about +5 to +20, unrelated ones about -5 to -10.
@@ -114,14 +130,19 @@ guideline wording. Cover, in this order of priority:
    heart failure with atrial fibrillation, kidney disease): one query for the combination itself (e.g.
    "antithrombotic therapy atrial fibrillation chronic coronary disease after PCI oral anticoagulation
    aspirin"), because guidelines have specific recommendations for such patients.
+6. Lifestyle risk factors the letter mentions as current (alcohol use, smoking or vaping, physical inactivity,
+   excess weight): merge them into one query about them in this patient's condition (e.g. "alcohol
+   reduction smoking cessation physical activity atrial fibrillation heart failure").
 With more topics than queries, merge related topics into one query rather than drop a symptom or a
 medication question. Only topics that the question and the letter call for. No patient names or identifiers.
 
 Also list the CHECKLIST: every item in the letter the answer has to address, as short phrases copied from the
 letter: each cardiovascular problem or one that changes cardiac treatment ("problem"; e.g. diabetes, kidney
 disease, sleep apnea; not unrelated history such as a hip replacement), each new or worsening symptom or exam
-finding ("symptom"), each abnormal result ("result"; the findings of one test as one item) and each current
-medication with its dose ("medication"). Leave the checklist empty when there is no patient context.
+finding ("symptom"; e.g. a resting heart rate over 100 or under 50, low blood pressure), each abnormal result ("result"; the findings of one test as one item; only a value the letter calls
+abnormal or one clearly outside the usual range, in the letter's own words - never add "low" or "high"), each current
+medication with its dose ("medication") and each current lifestyle risk factor the letter mentions ("lifestyle";
+e.g. drinks alcohol daily, smokes, sedentary; not "non-smoker"). Leave the checklist empty when there is no patient context.
 
 Respond ONLY with JSON: {{"checklist": [{{"type": "problem", "text": "..."}}], "queries": ["...", "..."]}}"""
 
@@ -187,6 +208,12 @@ RULES
 - verify: what to check before acting (a condition, dose, interaction, result, or a trial population that
   differs from the patient); empty if nothing.
 - What the patient already receives or does is not a suggestion: put it in in_line.
+- action is something to do for the patient (start, stop, change, order, refer, counsel). A condition to
+  confirm is not an action: it goes in that suggestion's verify, or in missing_data.
+- Before suggesting a drug or dose, read the letter's current dose and its allergies and intolerances: never
+  suggest a dose the patient already takes, nor one the letter says caused a problem (e.g. a higher dose that
+  worsened kidney function); never suggest what a recommendation reserves for symptoms or findings the letter
+  says are absent.
 - Copy every number (dose, threshold, target, interval) from the cited passage or the letter.
 - A simple point score (CHA2DS2-VASc, HAS-BLED) may be computed from the letter, naming the items counted.
   Equation-based risk (PREVENT, pooled cohort equations, SCORE2): put it and its missing inputs in
@@ -226,7 +253,10 @@ For each statement give:
     class, test or procedure; e.g. already on an SGLT2 inhibitor, an echo already planned);
   - the cited recommendation or trial is for a population the letter shows the patient is not in (e.g. a
     trial of LVEF 35% or less when the patient's LVEF is 55%).
-  Otherwise true. A suggestion to evaluate, test or confirm something the letter leaves open fits the patient.
+  Otherwise true. Only what the letter states counts: a condition it does not give (a risk score, a lab not
+  reported) never makes fits_patient false, above all when the statement says to confirm it first. A
+  suggestion to evaluate, test or confirm something the letter leaves open fits the patient; a diagnosis the
+  letter calls untreated has not had its treatment.
   For a trial (id T1, T2, ...), fits_patient is only whether the patient matches the trial's population;
   already receiving the trial's treatment does not make it false.
 - "reason": a few words when either is false.
@@ -314,13 +344,24 @@ Respond ONLY with JSON: {{"results": [{{"id": "T1", "supported": true, "fits_pat
 
 
 
+def _same_text_key(p: dict) -> str:
+    """The passage's words, lower case, without spaces or punctuation: the same passage in two copies of one
+    guideline (the library has some) gets the same key."""
+    return re.sub(r"[^a-z0-9]", "", (p.get("text") or "").lower())[:300]
+
+
 def _merge(groups: list[list[dict]], limit: int) -> list[dict]:
-    """Round-robin over the per-query results (best first), without repeats, up to `limit`."""
-    out, seen = [], set()
+    """Round-robin over the per-query results (best first), without repeats (the same passage, or the same
+    text from another copy of the guideline), up to `limit`."""
+    out, seen, texts = [], set(), set()
     for rank in range(max((len(g) for g in groups), default=0)):
         for group in groups:
             if rank < len(group) and group[rank]["id"] not in seen:
+                key = _same_text_key(group[rank])
                 seen.add(group[rank]["id"])
+                if key and key in texts:
+                    continue
+                texts.add(key)
                 out.append(group[rank])
     return out[:limit]
 
@@ -340,7 +381,11 @@ def _log_unreadable(step: str, reply: str | None):
 def _ask(wf_context, key: str, default: str, label: str, **fields) -> str | None:
     """One LLM call with the yaml prompt `key` (or the default) filled with `fields`; None when it fails."""
     try:
-        return wf_context.ai_conn.send_message((wf_context.prompts.get(key) or default).format(**fields))
+        conn = wf_context.ai_conn
+        if hasattr(conn, "temperature"):  # a copy: the connection other workflows use keeps its own setting
+            conn = copy.copy(conn)
+            conn.temperature = EVIDENCE_RAG_TEMPERATURE
+        return conn.send_message((wf_context.prompts.get(key) or default).format(**fields))
     except Exception as e:
         logging.getLogger(__name__).warning("Evidence RAG %s failed: %s", label, e)
         return None
@@ -364,8 +409,9 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             _log_unreadable("planning", reply)
         return (checklist if patient_context else []), (queries or [question])
 
-    def _search(self, queries: list[str]) -> tuple[list[dict], list[dict], list[dict]]:
-        """(guideline recommendations, guideline discussion, study passages) for the queries."""
+    def _search(self, queries: list[str], coverage: list[str] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
+        """(guideline recommendations, guideline discussion, study passages) for the queries; the coverage
+        queries look for recommendations only."""
         from chatbot.RAG.rag_models import get_local_search
         search = get_local_search()
         recs, discussion, study = [], [], []
@@ -375,11 +421,17 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
 
         for q in queries:
             recs.append(keep(retrieve_guideline_passages(search, q, top_k=REC_PER_QUERY, doc_type="guideline",
-                                                         kinds=("recommendation",),
+                                                         kinds=("recommendation",), candidates=REC_CANDIDATES,
                                                          per_source_cap=REC_PER_GUIDELINE)))
             discussion.append(keep(retrieve_guideline_passages(search, q, top_k=DISCUSSION_PER_QUERY,
-                                                               doc_type="guideline", kinds=("text",))))
-            study.append(keep(retrieve_guideline_passages(search, q, top_k=STUDY_PER_QUERY, doc_type="study")))
+                                                               doc_type="guideline", kinds=("text",),
+                                                               candidates=DISCUSSION_CANDIDATES)))
+            study.append(keep(retrieve_guideline_passages(search, q, top_k=STUDY_PER_QUERY, doc_type="study",
+                                                          candidates=STUDY_CANDIDATES)))
+        for q in coverage or []:
+            recs.append(keep(retrieve_guideline_passages(search, q, top_k=REC_PER_QUERY, doc_type="guideline",
+                                                         kinds=("recommendation",), candidates=REC_CANDIDATES,
+                                                         per_source_cap=REC_PER_GUIDELINE)))
         return (_merge(recs, MAX_REC_PASSAGES), _merge(discussion, MAX_DISCUSSION_PASSAGES),
                 _merge(study, MAX_STUDY_PASSAGES))
 
@@ -674,12 +726,18 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         checklist, queries = self._plan(resolved_input, patient_context, context)
         lap("plan (LLM)")
         if TRIAL_QUESTION_RE.search(resolved_input):
-            items = sorted(checklist, key=lambda c: ["problem", "symptom", "result", "medication"].index(c["type"]))
+            order = ["problem", "symptom", "result", "medication"]  # lifestyle items are not what trials enrol by
+            items = sorted((c for c in checklist if c["type"] in order), key=lambda c: order.index(c["type"]))
             trial_queries = [f"randomized trial of patients with {c['text']}" for c in items[:MAX_TRIAL_ITEM_QUERIES]]
-            return self._run_trials(resolved_input, patient_context, trial_queries + queries, context, times, lap)
+            return self._run_trials(resolved_input, patient_context, trial_queries + queries[:TRIAL_PLAN_QUERIES], context, times,
+                                    lap)
 
+        coverage = checks.coverage_queries(checks.uncovered_items(checklist, queries), checklist,
+                                           MAX_COVERAGE_QUERIES)
+        if coverage and LOG_RETRIEVAL:
+            print(f"[Evidence Rag] coverage queries: {coverage}")
         try:
-            recs, discussion, study = self._search(queries)
+            recs, discussion, study = self._search(queries, coverage)
         except FileNotFoundError as e:
             return WorkflowResult(response=(
                 f"The guideline / RCT index is not built yet ({e}). From src/FreeScribe.client run: "
