@@ -8,11 +8,13 @@ CONSULT_COMPLETE_PROMPT = "Consult Complete"
 CONSULT_COMPLETE_MASTER_SECTION = "Master Prompt"
 REFERRAL_REQUISITION_PROMPT = "Referral Requisition"
 REQUISITION_GENERATION_PROMPT = "Requisition Generation"
+ECG_ANALYSIS_PROMPT = "ECG Analysis"
 
 # Other prompts edited section by section (no master prompt): name shown in the Prompt window -> yaml key
 SECTION_GROUPS = {REQUISITION_GENERATION_PROMPT: "Requisition_Generation",
                   REFERRAL_REQUISITION_PROMPT: "Referral_Requisition",
-                  "EBM": "EBM"}
+                  "EBM": "EBM",
+                  ECG_ANALYSIS_PROMPT: "ECG_Analysis"}
 
 
 class PromptsWindow():

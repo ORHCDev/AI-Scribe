@@ -72,6 +72,7 @@ from utils.referral_form_processor import get_referral_labels, get_referral_json
 from utils import referral_requisition
 from utils import ebm
 from utils import compare_plan
+from utils import ecg_analysis
 from utils.lab_analysis import analyze_plan_for_labs, pick_most_extensive
 from utils import med_eform
 from utils.note_prompts import with_speaker_rules, TRANSCRIPT_SPEAKER_RULES
@@ -846,6 +847,9 @@ def send_and_receive():
     global use_aiscribe, user_message
     user_message = user_input.scrolled_text.get("1.0", tk.END).strip()
 
+    if selected_prompt.get() == ECG_ANALYSIS_PROMPT:
+        generate_ecg_analysis()
+        return
     if selected_prompt.get() == EBM_PROMPT:
         generate_ebm_action_plan()
         return
@@ -954,7 +958,13 @@ def show_response(event):
         response_display.scrolled_text.config(fg='black')
         pyperclip.copy(response_text)
 
-def send_text_to_api(edited_text, context_length=None):
+def send_text_to_api(edited_text, context_length=None, images=None):
+    """Send a prompt to the OpenAI-style /chat/completions endpoint.
+
+    ``images`` is an optional list of JPEG ``data:`` URLs. When given, the message content is
+    sent as an array of text and image parts, which is the multimodal format KoboldCpp accepts
+    (it needs a vision-capable model started with ``--vision`` and an ``--mmproj`` projector).
+    """
     headers = {
         "Authorization": f"Bearer {app_settings.OPENAI_API_KEY}",
         "Content-Type": "application/json",
@@ -968,13 +978,15 @@ def send_text_to_api(edited_text, context_length=None):
     except (json.JSONDecodeError, TypeError) as e:
         print(f"Invalid Model Headers JSON: {e}")
 
+    content = ecg_analysis.build_message_content(edited_text, images) if images else edited_text
+
     payload = {}
 
     try:
         payload = {
             "model": app_settings.editable_settings["Model"].strip(),
             "messages": [
-                {"role": "user", "content": edited_text}
+                {"role": "user", "content": content}
             ],
             "temperature": float(app_settings.editable_settings["temperature"]),
             "top_p": float(app_settings.editable_settings["top_p"]),
@@ -992,7 +1004,7 @@ def send_text_to_api(edited_text, context_length=None):
         payload = {
             "model": app_settings.editable_settings["Model"].strip(),
             "messages": [
-                {"role": "user", "content": edited_text}
+                {"role": "user", "content": content}
             ],
             "temperature": 0.1,
             "top_p": 0.4,
@@ -1073,6 +1085,21 @@ def send_text_to_chatgpt(edited_text, context_length=None):
         return send_text_to_localmodel(edited_text)
     else:
         return send_text_to_api(edited_text, context_length)
+
+
+def send_images_to_llm(prompt, images, context_length=None):
+    """Send a text prompt with JPEG images (bytes) to the multimodal LLM.
+
+    Image analysis needs a vision-capable model, which the bundled local llama-cpp model does not
+    load, so this always uses the configured (KoboldCpp) endpoint.
+    """
+    if app_settings.editable_settings["Use Local LLM"]:
+        raise RuntimeError(
+            "ECG analysis needs a vision-capable model served by KoboldCpp. "
+            "Turn off \"Use Local LLM\" and start KoboldCpp with a vision model (--mmproj)."
+        )
+    data_urls = [ecg_analysis.to_data_url(image) for image in images]
+    return send_text_to_api(prompt, context_length, images=data_urls)
 
 
 def get_labs_from_response():
@@ -1943,6 +1970,68 @@ def generate_requisition_from_latest_note():
             root.after(0, finish, f"Requisition generation failed ({type(e).__name__}): {e}")
 
     display_text(f"Reading the PLAN of the letter of {letter['form_date']}...")
+    threading.Thread(target=worker, daemon=True).start()
+
+
+# ── ECG Analysis: an ECG image or PDF is converted to JPEG and read by the multimodal LLM ──────
+ECG_ANALYSIS_PROMPT = ecg_analysis.ECG_ANALYSIS_PROMPT
+
+
+def _ecg_prompt():
+    """The "ECG Analysis" prompt edited in the Prompt window, or the built-in default."""
+    prompt = ai_prompts.get_group_section(ECG_ANALYSIS_PROMPT, ecg_analysis.PROMPT_SECTION).strip()
+    return prompt or ecg_analysis.DEFAULT_PROMPT
+
+
+def generate_ecg_analysis():
+    """ECG Analysis prompt: pick a PNG/JPEG/PDF ECG, convert it to JPEG and send it to the LLM.
+
+    The LLM is served by KoboldCpp and must be a vision-capable model (see send_images_to_llm).
+    The analysis is only shown in the result box; nothing is uploaded to Oscar.
+    """
+    initialdir = app_settings.editable_settings.get("Default Upload Folder", ".")
+    if not os.path.exists(initialdir):
+        initialdir = "."
+
+    file_path = filedialog.askopenfilename(
+        title="Select an ECG image or PDF",
+        filetypes=(("ECG images and PDFs", "*.png *.jpg *.jpeg *.pdf"),
+                   ("Images", "*.png *.jpg *.jpeg"),
+                   ("PDF files", "*.pdf"),
+                   ("All files", "*.*")),
+        initialdir=initialdir,
+    )
+    if not file_path:
+        stop_flashing()
+        return
+
+    def finish(text):
+        stop_flashing()
+        display_text(text)
+        try:
+            pyperclip.copy(text)
+        except Exception as e:
+            print(f"Could not copy the ECG analysis to the clipboard: {e}")
+
+    def failed(error):
+        message = f"ECG analysis failed ({type(error).__name__}): {error}"
+        print(f"[{ECG_ANALYSIS_PROMPT}] {message}")
+        finish(message)
+        messagebox.showerror(ECG_ANALYSIS_PROMPT, message)
+
+    def worker():
+        try:
+            images = ecg_analysis.load_images_as_jpeg(file_path)
+            analysis = (send_images_to_llm(_ecg_prompt(), images) or "").strip()
+            if not analysis:
+                raise RuntimeError("the model returned an empty response")
+            root.after(0, finish, analysis)
+        except Exception as e:
+            root.after(0, failed, e)
+
+    if not is_flashing:
+        start_flashing()
+    display_text(f"Analyzing ECG: {os.path.basename(file_path)}...")
     threading.Thread(target=worker, daemon=True).start()
 
 
@@ -2947,6 +3036,10 @@ def upload_consult_complete(overwrite):
 
 def upload_consult_by_type(upload_type, overwrite):
     # With a "Referral Requisition" prompt, Populate fills the requisition from the referral instead.
+    if selected_prompt.get() == ECG_ANALYSIS_PROMPT:
+        messagebox.showinfo(ECG_ANALYSIS_PROMPT, "ECG Analysis only produces a report in the result box; "
+                                                 "there is nothing to populate.")
+        return
     if selected_prompt.get() == EBM_PROMPT: save_ebm_action_plan()
     elif selected_prompt.get() == compare_plan.COMPARE_PROMPT: save_compare_choice()
     elif selected_prompt.get() == REFERRAL_REQUISITION_PROMPT: referral_requisition_from_chart()
@@ -3199,6 +3292,7 @@ values = ["Auto", "None", "Scribe"] + ai_prompts.list_prompts() + ["Consult Comp
                                                                    REFERRAL_REQUISITION_PROMPT,
                                                                    REFERRAL_REQUISITION_INPUT_PROMPT,
                                                                    EBM_PROMPT,
+                                                                   ECG_ANALYSIS_PROMPT,
                                                                    compare_plan.COMPARE_PROMPT]
 prompt_dropdown = ttk.Combobox(
     scribe_frame, textvariable=selected_prompt, values=values, state="readonly",
