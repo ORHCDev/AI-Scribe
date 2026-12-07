@@ -85,7 +85,7 @@ from chatbot.OscarChatbot import OscarCB
 from UI.Widgets.SourcesWindow import SourcesWindow
 from UI.Widgets.EvidenceSummaryDropdown import EvidenceSummaryDropdown
 from UI.Widgets.ComparePlanWindow import ComparePlanWindow
-from UI.QuickQuestionsWindow import QuickQuestionsWindow, load_quick_questions
+from UI.QuickQuestionsWindow import QuickQuestionsWindow, load_quick_questions, AUTO as QUICK_AUTO
 
 
 dual = DualOutput()
@@ -3418,10 +3418,14 @@ def chatbot_send_message(text=None, workflow=None, on_result=None, user_label="U
     if not input or input == "Type a message…":
         return False
     if text is None:
-        # a quick question put in the box (and maybe edited) goes to evidence search, as the menu did
+        # a quick question put in the box (and maybe edited) goes to the workflow chosen for it
         if chat_quick_pending[0] is not None and workflow is None:
-            workflow = "evidence_search"
-            user_label = f"USER [Quick: {chat_quick_pending[0]}]"
+            quick_label, quick_workflow = chat_quick_pending[0]
+            if quick_workflow in chatbot.workflows:
+                workflow = quick_workflow
+            elif quick_workflow != QUICK_AUTO:
+                print(f"Quick question workflow '{quick_workflow}' is not available; using the workflow button")
+            user_label = f"USER [Quick: {quick_label}]"
         chat_quick_pending[0] = None
     chat_user_input.scrolled_text.delete("1.0", tk.END)
 
@@ -3768,13 +3772,13 @@ chat_workflow_button = tk.Button(
 chat_workflow_button.grid(row=2, column=4, padx=(2, 2), pady=(2, 10), sticky='nsew')
 
 # Quick questions: clicking one puts its question in the chat input box so the user can read, edit
-# or delete it before pressing Send. A question sent from there still goes straight to evidence search
-# for the patient open in Oscar (the workflow reads the patient's latest letter), without the workflow
-# classifier, unless the user empties the box first. The list is edited in Chatbot > Edit Quick Questions.
-chat_quick_pending = [None]  # label of the quick question now in the input box
+# or delete it before pressing Send. A question sent from there goes to the workflow chosen for it in
+# Chatbot > Edit Quick Questions (the defaults go straight to evidence search for the patient open in
+# Oscar, without the workflow classifier), unless the user empties the box first.
+chat_quick_pending = [None]  # (label, workflow) of the quick question now in the input box
 
 
-def chatbot_fill_quick_question(label, question):
+def chatbot_fill_quick_question(label, question, workflow):
     box = chat_user_input.scrolled_text
     if str(box.cget("state")) == "disabled":  # a question is being answered
         return
@@ -3784,7 +3788,7 @@ def chatbot_fill_quick_question(label, question):
     box.focus_set()
     box.mark_set(tk.INSERT, tk.END)
     box.see(tk.END)
-    chat_quick_pending[0] = label
+    chat_quick_pending[0] = (label, workflow)
 
 
 def _chat_input_key_release(_event=None):
@@ -3796,10 +3800,10 @@ def _chat_input_key_release(_event=None):
 def chatbot_rebuild_quick_menu(items=None):
     items = load_quick_questions() if items is None else items
     chat_quick_menu.delete(0, tk.END)
-    for _label, _question in items:
+    for _label, _question, _workflow in items:
         chat_quick_menu.add_command(
             label=_label,
-            command=lambda q=_question, l=_label: chatbot_fill_quick_question(l, q),
+            command=lambda q=_question, l=_label, w=_workflow: chatbot_fill_quick_question(l, q, w),
         )
     if items:
         chat_quick_menu.add_separator()
@@ -3807,7 +3811,7 @@ def chatbot_rebuild_quick_menu(items=None):
 
 
 def chatbot_edit_quick_questions():
-    QuickQuestionsWindow(root, on_saved=chatbot_rebuild_quick_menu)
+    QuickQuestionsWindow(root, workflows=list(chatbot.workflows), on_saved=chatbot_rebuild_quick_menu)
 
 
 chat_user_input.scrolled_text.bind("<KeyRelease>", _chat_input_key_release, add="+")
