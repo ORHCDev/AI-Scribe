@@ -20,6 +20,7 @@ does.
 """
 
 import hashlib
+import io
 import json
 import logging
 import math
@@ -40,8 +41,9 @@ except ImportError:
 DEFAULT_LIBRARY_DIR = os.path.join("chatbot", "evidence")
 
 # Disk cache of extracted pages, stored inside the library directory.
+# Bumped whenever extraction changes (v2 added OCR of embedded PDF images)
 CACHE_FILENAME = ".rct_index_cache.json"
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 # Chunking targets (characters). Chunks stay within one (study, section, page).
 CHUNK_CHAR_TARGET = 1200
@@ -53,6 +55,16 @@ SECTION_CHAR_LIMIT = 8000
 # Minimum characters of text before a pypdf extraction is considered usable
 # and the (slow) OCR fallback is skipped.
 MIN_EXTRACTED_CHARS = 500
+
+# Embedded images smaller than this (in pixels) are logos, bullets or other
+# decorations with no useful text, so they are not OCRd.
+MIN_IMAGE_OCR_AREA = 20_000
+MIN_IMAGE_OCR_SIDE = 40
+
+# OCR'd text shorter than this is treated as noise and dropped.
+MIN_IMAGE_OCR_CHARS = 20
+# Individual OCR lines shorter than this (e.g. page-edge specks) are dropped.
+MIN_IMAGE_OCR_LINE_CHARS = 4
 
 # Canonical sections and the heading lines that introduce them. A line must
 # consist ONLY of the heading (after optional numbering and a trailing colon)
@@ -209,8 +221,10 @@ class RCTLibrary:
     Args:
         library_dir: Directory containing the study PDFs (and optional
             ``<name>.json`` sidecar metadata files).
-        ocr_fallback: If True, PDFs without a usable text layer are OCR'd
-            (slow, but cached afterwards). If False they are skipped.
+        ocr_fallback: If True, images embedded in PDF pages are OCR'd (so
+            text inside figures/scans is indexed) and PDFs without a usable
+            text layer are OCR'd whole (slow, but cached afterwards). If
+            False, no OCR is done and image-only PDFs are skipped.
         source: Short label for where this library's content came from
             ("pdf" or "sidecar"), so logs can say which data source an
             evidence search actually used.
@@ -300,8 +314,11 @@ class RCTLibrary:
     def _extract_pdf(self, path: str) -> list[str]:
         """Extracts per-page text from a PDF.
 
-        Fast path uses the pypdf text layer. Falls back to OCR (whole file,
-        cached by the caller) when the PDF has no usable text layer.
+        Fast path uses the pypdf text layer. Any images embedded in a page
+        (scanned pages, figures, tables, screenshots) are OCRd too, because
+        pypdf only returns the encoded text layer and misses text that exists
+        only as pixels. Falls back to OCR of the whole file (cached by the
+        caller) when the PDF still has no usable text.
 
         Returns:
             List of page texts; empty list when nothing could be extracted.
@@ -312,9 +329,13 @@ class RCTLibrary:
                 reader = PdfReader(path)
                 for page in reader.pages:
                     try:
-                        pages.append(page.extract_text() or "")
+                        text = page.extract_text() or ""
                     except Exception:
-                        pages.append("")
+                        text = ""
+                    if self.ocr_fallback:
+                        text = self._merge_ocr_text(
+                            text, self._ocr_page_images(page))
+                    pages.append(text)
             except Exception as e:
                 logging.getLogger(__name__).warning("pypdf failed on %s: %s", path, e)
 
@@ -336,6 +357,101 @@ class RCTLibrary:
         except Exception as e:
             logging.getLogger(__name__).error("OCR fallback failed for %s: %s", path, e)
             return []
+
+    @staticmethod
+    def _ocr_page_images(page) -> str:
+        """OCRs every embedded image on one PDF page and returns the text.
+
+        Uses pypdf's ``page.images`` when available. Tiny images (logos,
+        bullets) are skipped, and missing OCR dependencies degrade to no text
+        rather than failing the whole PDF.
+        """
+        try:
+            images = list(getattr(page, "images", []) or [])
+        except Exception as e:
+            logging.getLogger(__name__).debug(
+                "Could not read images from a PDF page: %s", e)
+            return ""
+
+        if not images:
+            return ""
+
+        try:
+            import pytesseract
+        except ImportError:
+            return ""
+
+        texts: list[str] = []
+        for image in images:
+            try:
+                pil_image = RCTLibrary._image_to_pil(image)
+                if pil_image is None:
+                    continue
+                width, height = pil_image.size
+                if (width < MIN_IMAGE_OCR_SIDE or height < MIN_IMAGE_OCR_SIDE
+                        or width * height < MIN_IMAGE_OCR_AREA):
+                    continue
+                text = pytesseract.image_to_string(pil_image, config="--psm 6")
+                text = RCTLibrary._normalize_page(text or "")
+                if len(text) >= MIN_IMAGE_OCR_CHARS:
+                    texts.append(text)
+            except Exception as e:
+                logging.getLogger(__name__).debug(
+                    "Could not OCR an embedded PDF image: %s", e)
+        return "\n".join(texts)
+
+    @staticmethod
+    def _image_to_pil(image):
+        """Converts a pypdf ImageFile (or PIL image) to a PIL image.
+
+        Returns None when Pillow is unavailable or the image data cannot be
+        decoded (e.g. an unsupported colour space or filter).
+        """
+        try:
+            from PIL import Image
+        except ImportError:
+            return None
+
+        if isinstance(image, Image.Image):
+            return image
+
+        data = getattr(image, "data", None)
+        if data is not None:
+            try:
+                pil_image = Image.open(io.BytesIO(data))
+                pil_image.load()
+                if pil_image.mode not in ("L", "RGB"):
+                    pil_image = pil_image.convert("RGB")
+                return pil_image
+            except Exception:
+                return None
+
+        # Newer pypdf ImageFile objects expose a decoded PIL image directly.
+        pil_image = getattr(image, "image", None)
+        if isinstance(pil_image, Image.Image):
+            return pil_image
+        return None
+
+    @staticmethod
+    def _merge_ocr_text(text: str, ocr_text: str) -> str:
+        """Appends OCR lines from embedded images that are not already in the
+        text layer, so a background scan is not duplicated word for word.
+        """
+        if not ocr_text.strip():
+            return text
+        existing = " ".join((text or "").lower().split())
+        extra: list[str] = []
+        for line in ocr_text.splitlines():
+            cleaned = " ".join(line.split())
+            if len(cleaned) < MIN_IMAGE_OCR_LINE_CHARS:
+                continue
+            if cleaned.lower() in existing:
+                continue
+            extra.append(cleaned)
+        if not extra:
+            return text
+        body = (text or "").rstrip()
+        return "\n".join(part for part in (body, "\n".join(extra)) if part).strip()
 
     @staticmethod
     def _normalize_page(text: str) -> str:
