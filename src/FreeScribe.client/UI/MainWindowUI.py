@@ -47,6 +47,7 @@ class MainWindowUI:
         self.scribe_template = None
         self.oscar_menu = None
         self._oscar_refresh_menu_index = None
+        self.chatbot_menu_items = []  # (label, command) pairs for the Chatbot menu, set by client.py
         self.setting_window = SettingsWindowUI(self.app_settings, self, self.root)  # Settings window
         self.root.iconbitmap(get_file_path('assets','logo.ico'))
 
@@ -210,6 +211,7 @@ class MainWindowUI:
         self.root.config(menu=self.menu_bar)
         self._create_settings_menu()
         self._create_oscar_menu()
+        self._create_chatbot_menu()
         self._create_help_menu()
         self._create_prompt_menu()
 
@@ -342,6 +344,16 @@ class MainWindowUI:
             messagebox.showinfo(title, message)
         else:
             messagebox.showwarning(title, message)
+
+    def _create_chatbot_menu(self):
+        """Add the Chatbot menu (e.g. Edit Quick Questions) when client.py has given it items.
+        It is a child of the menu bar, so destroying the menu bar removes it too."""
+        if not self.chatbot_menu_items:
+            return
+        chatbot_menu = tk.Menu(self.menu_bar, tearoff=0)
+        self.menu_bar.add_cascade(label="Chatbot", menu=chatbot_menu)
+        for label, command in self.chatbot_menu_items:
+            chatbot_menu.add_command(label=label, command=command)
 
     def _create_help_menu(self):
         # Add Help menu

@@ -84,6 +84,7 @@ from chatbot.OscarChatbot import OscarCB
 from UI.Widgets.SourcesWindow import SourcesWindow
 from UI.Widgets.EvidenceSummaryDropdown import EvidenceSummaryDropdown
 from UI.Widgets.ComparePlanWindow import ComparePlanWindow
+from UI.QuickQuestionsWindow import QuickQuestionsWindow, load_quick_questions
 
 
 dual = DualOutput()
@@ -3322,6 +3323,12 @@ def chatbot_send_message(text=None, workflow=None, on_result=None, user_label="U
     input = text if text is not None else chat_user_input.scrolled_text.get("1.0", tk.END).strip()
     if not input or input == "Type a message…":
         return False
+    if text is None:
+        # a quick question put in the box (and maybe edited) goes to evidence search, as the menu did
+        if chat_quick_pending[0] is not None and workflow is None:
+            workflow = "evidence_search"
+            user_label = f"USER [Quick: {chat_quick_pending[0]}]"
+        chat_quick_pending[0] = None
     chat_user_input.scrolled_text.delete("1.0", tk.END)
 
     # display user's input message
@@ -3666,27 +3673,58 @@ chat_workflow_button = tk.Button(
 )
 chat_workflow_button.grid(row=2, column=4, padx=(2, 2), pady=(2, 10), sticky='nsew')
 
-# Quick questions: each one is sent straight to evidence search for the patient open in Oscar
-# (the workflow reads the patient's latest letter), without the workflow classifier.
-# (menu label, question sent)
-CHAT_QUICK_QUESTIONS = [
-    ("Guidelines", "What are the guideline recommendations for this patient?"),
-    ("RCTs", "What are the randomized controlled trials that fit this patient?"),
-    ("Guidelines + RCTs",
-     "What are the guideline recommendations and the randomized controlled trials that fit this patient?"),
-]
+# Quick questions: clicking one puts its question in the chat input box so the user can read, edit
+# or delete it before pressing Send. A question sent from there still goes straight to evidence search
+# for the patient open in Oscar (the workflow reads the patient's latest letter), without the workflow
+# classifier, unless the user empties the box first. The list is edited in Chatbot > Edit Quick Questions.
+chat_quick_pending = [None]  # label of the quick question now in the input box
+
+
+def chatbot_fill_quick_question(label, question):
+    box = chat_user_input.scrolled_text
+    if str(box.cget("state")) == "disabled":  # a question is being answered
+        return
+    box.delete("1.0", tk.END)
+    box.insert("1.0", question)
+    box.config(fg='black')
+    box.focus_set()
+    box.mark_set(tk.INSERT, tk.END)
+    box.see(tk.END)
+    chat_quick_pending[0] = label
+
+
+def _chat_input_key_release(_event=None):
+    # an emptied box is the user's own question again
+    if not chat_user_input.scrolled_text.get("1.0", "end-1c").strip():
+        chat_quick_pending[0] = None
+
+
+def chatbot_rebuild_quick_menu(items=None):
+    items = load_quick_questions() if items is None else items
+    chat_quick_menu.delete(0, tk.END)
+    for _label, _question in items:
+        chat_quick_menu.add_command(
+            label=_label,
+            command=lambda q=_question, l=_label: chatbot_fill_quick_question(l, q),
+        )
+    if items:
+        chat_quick_menu.add_separator()
+    chat_quick_menu.add_command(label="Edit…", command=chatbot_edit_quick_questions)
+
+
+def chatbot_edit_quick_questions():
+    QuickQuestionsWindow(root, on_saved=chatbot_rebuild_quick_menu)
+
+
+chat_user_input.scrolled_text.bind("<KeyRelease>", _chat_input_key_release, add="+")
 
 chat_quick_button = tk.Menubutton(
     chatbot_frame, text="Quick questions ▾", relief='raised', height=2, width=16,
 )
 chat_quick_menu = tk.Menu(chat_quick_button, tearoff=0)
-for _label, _question in CHAT_QUICK_QUESTIONS:
-    chat_quick_menu.add_command(
-        label=_label,
-        command=lambda q=_question, l=_label: chatbot_send_message(
-            text=q, workflow="evidence_search", user_label=f"USER [Quick: {l}]"),
-    )
+chatbot_rebuild_quick_menu()
 chat_quick_button.config(menu=chat_quick_menu)
+window.chatbot_menu_items = [("Edit Quick Questions…", chatbot_edit_quick_questions)]
 chat_quick_button.grid(row=2, column=5, padx=(2, 2), pady=(2, 10), sticky='nsew')
 
 chat_user_input.set_cancel_callback(lambda: (

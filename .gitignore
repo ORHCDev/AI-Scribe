@@ -14,6 +14,7 @@ client.spec
 .DS_Store
 
 realtime.wav
+quick_questions.json
 src/FreeScribe.client/models
 freescribe-client.spec
 freescribe-client-cpu.spec
