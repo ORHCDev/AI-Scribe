@@ -43,7 +43,7 @@ DEFAULT_LIBRARY_DIR = os.path.join("chatbot", "evidence")
 # Disk cache of extracted pages, stored inside the library directory.
 # Bumped whenever extraction changes (v2 added OCR of embedded PDF images)
 CACHE_FILENAME = ".rct_index_cache.json"
-CACHE_VERSION = 2
+CACHE_VERSION = 1
 
 # Chunking targets (characters). Chunks stay within one (study, section, page).
 CHUNK_CHAR_TARGET = 1200
