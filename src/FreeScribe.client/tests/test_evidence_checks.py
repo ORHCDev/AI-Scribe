@@ -348,3 +348,41 @@ def test_numbers_converted_between_units_are_supported():
     assert checks.unsupported_numbers("LDL-C of 169 mg/dL", [letter]) == set()
     assert checks.unsupported_numbers("LDL-C of 1.8 mmol/L (70 mg/dL)", ["LDL-C <70 mg/dL"]) == set()
     assert checks.unsupported_numbers("LDL-C of 250 mg/dL", [letter]) == {"250.0"}
+
+
+def test_treatment_the_patient_already_has_goes_to_in_line():
+    letter = ("RISK FACTORS: obstructive sleep apnea treated with CPAP.\n"
+              "MEDICATIONS:  Amlodipine 10 mg daily, Bisoprolol 2.5 mg daily, & Crestor 10 mg daily.")
+    assert {"cpap", "amlodipine", "bisoprolol", "crestor"} <= checks.current_treatments(letter)
+    answer = {"suggestions": [
+        {"action": "Counsel the patient on the effectiveness of CPAP for blood pressure reduction"},
+        {"action": "Consider stopping amlodipine given hypotension"},
+        {"action": "Add ezetimibe to Crestor"},
+        {"action": "Start CPAP"}], "in_line": "", "missing_data": []}
+    moved = checks.move_already_done(answer, letter)
+    assert moved == ["Counsel the patient on the effectiveness of CPAP for blood pressure reduction", "Start CPAP"]
+    assert [s["action"] for s in answer["suggestions"]] == ["Consider stopping amlodipine given hypotension",
+                                                             "Add ezetimibe to Crestor"]
+
+
+def test_untreated_condition_is_not_a_current_treatment():
+    letter = "Patient has severe sleep apnea (untreated). He is on his feet all day.\nMEDICATIONS:   Nil."
+    assert checks.current_treatments(letter) == set()
+
+
+def test_lab_values_are_covered_by_a_lipid_query():
+    checklist = [{"type": "result", "text": "Cholesterol - 5.12 mmol/L"}, {"type": "result", "text": "HDL -1.06 mmol/L"},
+                 {"type": "result", "text": "inferior Q waves"}]
+    items = checks.uncovered_items(checklist, ["statin therapy indications intermediate risk LDL 3.42"])
+    assert [i["text"] for i in items] == ["inferior Q waves"]
+
+
+def test_missing_data_repeats_are_dropped():
+    answer = checks.parse_answer(json.dumps({"suggestions": [], "missing_data": [
+        "Presence of symptoms of hyponatremia", "Weight", "presence of symptoms of hyponatremia"]}))
+    assert answer["missing_data"] == ["Presence of symptoms of hyponatremia", "Weight"]
+
+
+def test_plan_queries_written_as_objects():
+    reply = '{"checklist": [], "queries": [{"query": "statin intolerance"}, "AF anticoagulation"]}'
+    assert checks.parse_plan(reply, 8)[1] == ["statin intolerance", "AF anticoagulation"]

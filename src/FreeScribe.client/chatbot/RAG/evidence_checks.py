@@ -99,6 +99,8 @@ def parse_plan(text: str, max_queries: int) -> tuple[list[dict], list[str]]:
             checklist.append({"type": kind, "text": line})
     queries = []
     for q in data.get("queries") or []:
+        if isinstance(q, dict):  # the model sometimes writes {"query": "..."} instead of the bare string
+            q = q.get("query") or q.get("text") or ""
         q = _one_line(q)
         if q and q.lower() not in {o.lower() for o in queries}:
             queries.append(q)
@@ -110,7 +112,8 @@ def parse_plan(text: str, max_queries: int) -> tuple[list[dict], list[str]]:
 _COVERAGE_STOP = {"severe", "moderate", "mild", "chronic", "acute", "new", "low", "high", "elevated", "reduced",
                   "continued", "current", "daily", "with", "from", "without", "history", "patient", "left", "right",
                   "upon", "after", "each", "since", "recent", "persistent", "paroxysmal", "occasional", "mild-moderate",
-                  "heart", "rate", "blood", "level", "value", "shows", "noted"}  # in almost every query
+                  "heart", "rate", "blood", "level", "value", "shows", "noted",  # in almost every query
+                  "mmol", "umol", "mmhg", "mg/dl"}  # units
 # Guideline wording for common risk factors, so their query finds the recommendation rather than the word
 _COVERAGE_WORDING = [
     (re.compile(r"alcohol|drink|beer|wine", re.I), "alcohol reduction"),
@@ -133,6 +136,9 @@ _COVERAGE_SYNONYMS = [
     (re.compile(r"\bhtn\b", re.I), "hypertension"),
     (re.compile(r"\bcad\b", re.I), "coronary artery disease"),
     (re.compile(r"\bckd\b", re.I), "chronic kidney disease"),
+    # every lipid value and lipid drug is one topic: a query about LDL or statins covers HDL and cholesterol
+    (re.compile(r"\b(?:ldl|hdl|non-hdl|cholesterol|triglycerides?|tg|lipids?|dyslipidemia|hyperlipidemia|"
+                r"statins?|lipid-lowering)\b", re.I), "lipid"),
 ]
 COVERAGE_TYPES = ("lifestyle", "problem", "symptom", "result")  # in this order of priority; not medications
 
@@ -189,6 +195,16 @@ def coverage_queries(items: list[dict], checklist: list[dict], limit: int) -> li
         if q not in out:
             out.append(q)
     return out[:limit]
+
+def _unique(items: list[str]) -> list[str]:
+    """The items without repeats (case ignored), first wording kept."""
+    seen, out = set(), []
+    for x in items:
+        if x.lower() not in seen:
+            seen.add(x.lower())
+            out.append(x)
+    return out
+
 
 # ── Conditions of each recommendation ──────────────────────────────────────────────────────────────────────
 def _norm(text: str) -> str:
@@ -291,7 +307,7 @@ def parse_answer(text: str) -> dict | None:
     return {
         "direct_answer": {"text": _one_line(data.get("direct_answer")), "cites": _cites(data.get("direct_answer_cites") or [])},
         "suggestions": suggestions,
-        "missing_data": [_one_line(x) for x in data.get("missing_data") or [] if _one_line(x)],
+        "missing_data": _unique([_one_line(x) for x in data.get("missing_data") or [] if _one_line(x)]),
         "in_line": _one_line(data.get("in_line")),
     }
 
@@ -341,11 +357,50 @@ def passage_text(p: dict) -> str:
 _ALREADY_RE = re.compile(r"^\s*(?:continue|maintain|keep|carry on|remain)\b", re.IGNORECASE)
 
 
-def move_already_done(answer: dict) -> list[str]:
-    """Suggestions that only continue the current plan go to in_line; returns their actions."""
-    moved = [s["action"] for s in answer["suggestions"] if _ALREADY_RE.match(s["action"])]
+# A suggestion that changes or reviews a treatment is not already done, even when the patient has that
+# treatment: such a word before the treatment's name ("Consider stopping amlodipine", "Add ezetimibe to Crestor")
+_CHANGE_RE = re.compile(r"^(?:increas|decreas|reduc|stop|discontinu|switch|titrat|adjust|dos|replac|withdraw|"
+                        r"hold|chang|optimi|lower|rais|add|resum|restart|adher|complian|review|reassess|evaluat|"
+                        r"assess|reconsider|deprescrib|taper|monitor)", re.IGNORECASE)
+# What the letter says the patient uses: "treated with CPAP", "on CPAP", "uses CPAP"
+_TREATED_RE = re.compile(r"\b(?:treated with|on|uses|using)\s+(?:a\s+|an\s+)?([A-Za-z][\w-]{2,})", re.IGNORECASE)
+_NOT_TREATMENTS = {"the", "his", "her", "their", "this", "that", "average", "examination", "exam", "admission",
+                   "arrival", "phone", "consent", "behalf", "day", "days", "daily", "weekly", "occasion", "board"}
+
+
+def current_treatments(letter: str) -> set[str]:
+    """Lower-case names of what the letter says the patient takes or uses: the first word of each item of its
+    MEDICATIONS line, and the word after "treated with" / "on" / "uses" (e.g. CPAP)."""
+    names = set()
+    m = re.search(r"MEDICATIONS?\s*:\s*(.+)", letter or "", re.IGNORECASE)
+    if m:
+        for item in re.split(r",|&|;|\band\b", m.group(1)):
+            w = re.findall(r"[A-Za-z][\w-]{2,}", item)
+            if w:
+                names.add(w[0].lower())
+    for m in _TREATED_RE.finditer(letter or ""):
+        word = m.group(1).lower()
+        if word not in _NOT_TREATMENTS and (m.group(1).isupper() or m.group(0).lower().startswith("treated")):
+            names.add(word)
+    return names - {"nil", "none"}
+
+
+def _already_has(action: str, treatments: set[str]) -> bool:
+    words = [w.lower() for w in re.findall(r"[A-Za-z][\w-]{2,}", action)]
+    for i, w in enumerate(words):
+        if w in treatments:
+            return not any(_CHANGE_RE.match(v) for v in words[:i])
+    return False
+
+
+def move_already_done(answer: dict, letter: str = "") -> list[str]:
+    """Suggestions that only continue the current plan, or offer a treatment the letter says the patient already
+    has without changing it (e.g. CPAP when "treated with CPAP"), go to in_line; returns their actions."""
+    treatments = current_treatments(letter)
+    moved = [s["action"] for s in answer["suggestions"]
+             if _ALREADY_RE.match(s["action"]) or _already_has(s["action"], treatments)]
     if moved:
-        answer["suggestions"] = [s for s in answer["suggestions"] if not _ALREADY_RE.match(s["action"])]
+        answer["suggestions"] = [s for s in answer["suggestions"] if s["action"] not in moved]
         answer["in_line"] = "; ".join(x.strip().rstrip(".;") for x in [answer["in_line"], *moved] if x.strip()) + "."
     return moved
 
@@ -407,7 +462,7 @@ def check_answer(answer: dict, passages: dict[int, dict], eligible: set[int], le
         bad = unsupported_numbers(x, everything)
         (removed.append(f"missing_data '{x[:60]}': numbers not in the evidence or the letter") if bad else kept.append(x))
     answer["missing_data"] = kept
-    move_already_done(answer)  # after the checks: what moves was checked against its cited passages
+    move_already_done(answer, letter)  # after the checks: what moves was checked against its cited passages
     return answer, removed
 
 

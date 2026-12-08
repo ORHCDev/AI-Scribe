@@ -1119,6 +1119,12 @@ def main():
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
     print(f"Wrote {len(all_chunks)} chunks from {len(unique)} PDFs to {out} ({len(duplicates)} duplicate PDFs skipped)")
 
+    # Build the definitions glossary now so the first question does not wait for it.
+    from chatbot.RAG.guideline_index import GuidelineIndex
+    from chatbot.RAG.guideline_search import glossary
+    terms = glossary(GuidelineIndex(out), use_cache=False)
+    print(f"Wrote glossary: {sum(len(t) for t in terms.values())} terms from {len(terms)} guidelines")
+
 
 if __name__ == "__main__":
     main()

@@ -961,6 +961,9 @@ evidence_rag_conditions: |
   - "not_met": the letter states the opposite of this same condition (e.g. "LVEF 55%" against "LVEF 35% or
     less"). Copy the exact words of the letter into "evidence". Words about something else are not a reason.
   - "unknown": the letter does not say (evidence ""). Never infer from what is usual, likely or typical.
+  A diagnosis the letter gives in other words is met: coronary artery disease, chronic coronary disease or
+  clinical ASCVD by any coronary stenosis or disease seen on angiography or CT (e.g. "moderate single vessel
+  disease"), a previous MI, PCI or CABG, whatever its severity and even without symptoms or ischemia on testing.
   Name each condition as the recommendation states it, in a few words (e.g. "LVEF 40% or less", "eGFR above
   30"), never a category name such as "risk category". Each evidence is the shortest exact quote that shows it.
 

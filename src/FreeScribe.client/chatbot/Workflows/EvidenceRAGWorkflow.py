@@ -167,6 +167,9 @@ condition give its status:
 - "not_met": the letter states the opposite of this same condition (e.g. "LVEF 55%" against "LVEF 35% or
   less"). Copy the exact words of the letter into "evidence". Words about something else are not a reason.
 - "unknown": the letter does not say (evidence ""). Never infer from what is usual, likely or typical.
+A diagnosis the letter gives in other words is met: coronary artery disease, chronic coronary disease or
+clinical ASCVD by any coronary stenosis or disease seen on angiography or CT (e.g. "moderate single vessel
+disease"), a previous MI, PCI or CABG, whatever its severity and even without symptoms or ischemia on testing.
 Name each condition as the recommendation states it, in a few words (e.g. "LVEF 40% or less", "eGFR above
 30"), never a category name such as "risk category". Each evidence is the shortest exact quote that shows it.
 
@@ -350,6 +353,15 @@ def _same_text_key(p: dict) -> str:
     return re.sub(r"[^a-z0-9]", "", (p.get("text") or "").lower())[:300]
 
 
+def _definition_keys(definitions: list[dict]) -> list[tuple]:
+    """What the condition check sees of the definitions: which passage, for which term and recommendations."""
+    return [(d["id"], d["defines"], tuple(d["for_rec"])) for d in definitions]
+
+
+def _keep(passages: list[dict]) -> list[dict]:
+    return [p for p in passages if p.get("rerank_score", 0.0) >= MIN_RERANK_SCORE]
+
+
 def _merge(groups: list[list[dict]], limit: int) -> list[dict]:
     """Round-robin over the per-query results (best first), without repeats (the same passage, or the same
     text from another copy of the guideline), up to `limit`."""
@@ -412,28 +424,42 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
     def _search(self, queries: list[str], coverage: list[str] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
         """(guideline recommendations, guideline discussion, study passages) for the queries; the coverage
         queries look for recommendations only."""
+        recs = self._search_recs(queries, coverage)
+        return (recs, *self._search_other(queries))
+
+    @staticmethod
+    def _vectors(queries: list[str]) -> dict:
+        """Each query's MedEmbed vector, encoded once (one at a time, so the vectors match a single encode)."""
         from chatbot.RAG.rag_models import get_local_search
         search = get_local_search()
-        recs, discussion, study = [], [], []
+        return {q: search.model.encode(q) for q in dict.fromkeys(queries)}
 
-        def keep(passages):
-            return [p for p in passages if p.get("rerank_score", 0.0) >= MIN_RERANK_SCORE]
+    def _search_recs(self, queries: list[str], coverage: list[str] | None = None,
+                     vectors: dict | None = None) -> list[dict]:
+        """Guideline recommendations for the queries and the coverage queries."""
+        from chatbot.RAG.rag_models import get_local_search
+        search = get_local_search()
+        vectors = vectors or self._vectors([*queries, *(coverage or [])])
+        recs = [_keep(retrieve_guideline_passages(search, q, top_k=REC_PER_QUERY, doc_type="guideline",
+                                                  kinds=("recommendation",), candidates=REC_CANDIDATES,
+                                                  per_source_cap=REC_PER_GUIDELINE, query_vector=vectors.get(q)))
+                for q in [*queries, *(coverage or [])]]
+        return _merge(recs, MAX_REC_PASSAGES)
 
+    def _search_other(self, queries: list[str], vectors: dict | None = None) -> tuple[list[dict], list[dict]]:
+        """(guideline discussion, study passages) for the queries."""
+        from chatbot.RAG.rag_models import get_local_search
+        search = get_local_search()
+        vectors = vectors or self._vectors(queries)
+        discussion, study = [], []
         for q in queries:
-            recs.append(keep(retrieve_guideline_passages(search, q, top_k=REC_PER_QUERY, doc_type="guideline",
-                                                         kinds=("recommendation",), candidates=REC_CANDIDATES,
-                                                         per_source_cap=REC_PER_GUIDELINE)))
-            discussion.append(keep(retrieve_guideline_passages(search, q, top_k=DISCUSSION_PER_QUERY,
-                                                               doc_type="guideline", kinds=("text",),
-                                                               candidates=DISCUSSION_CANDIDATES)))
-            study.append(keep(retrieve_guideline_passages(search, q, top_k=STUDY_PER_QUERY, doc_type="study",
-                                                          candidates=STUDY_CANDIDATES)))
-        for q in coverage or []:
-            recs.append(keep(retrieve_guideline_passages(search, q, top_k=REC_PER_QUERY, doc_type="guideline",
-                                                         kinds=("recommendation",), candidates=REC_CANDIDATES,
-                                                         per_source_cap=REC_PER_GUIDELINE)))
-        return (_merge(recs, MAX_REC_PASSAGES), _merge(discussion, MAX_DISCUSSION_PASSAGES),
-                _merge(study, MAX_STUDY_PASSAGES))
+            discussion.append(_keep(retrieve_guideline_passages(search, q, top_k=DISCUSSION_PER_QUERY,
+                                                                doc_type="guideline", kinds=("text",),
+                                                                candidates=DISCUSSION_CANDIDATES,
+                                                                query_vector=vectors.get(q))))
+            study.append(_keep(retrieve_guideline_passages(search, q, top_k=STUDY_PER_QUERY, doc_type="study",
+                                                           candidates=STUDY_CANDIDATES, query_vector=vectors.get(q))))
+        return _merge(discussion, MAX_DISCUSSION_PASSAGES), _merge(study, MAX_STUDY_PASSAGES)
 
     @staticmethod
     def _definitions(recs: list[dict], taken: list[dict]) -> list[dict]:
@@ -736,17 +762,30 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
                                            MAX_COVERAGE_QUERIES)
         if coverage and LOG_RETRIEVAL:
             print(f"[Evidence Rag] coverage queries: {coverage}")
+        # The condition check (LLM) only needs the recommendations, so it runs while the discussion and study
+        # passages are searched (local models). Its definitions are then checked against the ones found with
+        # every passage known; if they differ, the condition check is run again, so the result is the same as
+        # running the steps one after another.
         try:
-            recs, discussion, study = self._search(queries, coverage)
+            vectors = self._vectors([*queries, *coverage])
+            recs = self._search_recs(queries, coverage, vectors)
+            lap("search recommendations (local models)")
+            early_definitions = self._definitions(recs, recs)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                early = pool.submit(self._conditions, recs, early_definitions, patient_context, context)
+                discussion, study = self._search_other(queries, vectors)
+                lap("search discussion and studies (local models, during the condition check)")
+                definitions = self._definitions(recs, recs + discussion + study)
+                statuses = early.result()
         except FileNotFoundError as e:
             return WorkflowResult(response=(
                 f"The guideline / RCT index is not built yet ({e}). From src/FreeScribe.client run: "
                 "python -m chatbot.RAG.ingest_guidelines (it reads the PDFs in chatbot/evidence)"))
-        lap("search (local models)")
-        definitions = self._definitions(recs, recs + discussion + study)
-        lap("definitions (local models)")
-        statuses = self._conditions(recs, definitions, patient_context, context)
-        lap("condition check (LLM)")
+        if _definition_keys(definitions) != _definition_keys(early_definitions):
+            statuses = self._conditions(recs, definitions, patient_context, context)
+            if LOG_RETRIEVAL:
+                print("[Evidence Rag] definitions changed once discussion/studies were known; condition check rerun")
+        lap("condition check (LLM, rest of the wait)")
         self._log(queries, [("guideline recommendations", recs), ("guideline discussion", discussion),
                             ("studies", study), ("definitions", definitions)], statuses)
 

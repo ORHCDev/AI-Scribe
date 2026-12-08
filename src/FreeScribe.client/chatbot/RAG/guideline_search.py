@@ -4,8 +4,9 @@
 import json
 import logging
 import re
+from pathlib import Path
 
-from chatbot.RAG.guideline_index import GuidelineIndex, context_text
+from chatbot.RAG.guideline_index import CHUNKS_FILE, EMBEDDINGS_FILE, GuidelineIndex, context_text
 
 _INDEX: GuidelineIndex | None = None
 
@@ -66,6 +67,7 @@ def retrieve_guideline_passages(
     per_source_cap: int = PER_SOURCE_CAP,
     doc_type: str | None = None,
     kinds: tuple[str, ...] | None = None,
+    query_vector=None,
 ) -> list[dict]:
     """
     1. Vector search for the question (and any rewritten queries); union of candidates.
@@ -73,6 +75,7 @@ def retrieve_guideline_passages(
     3. Drop discussion chunks that repeat a selected recommendation; cap per guideline.
     `doc_type` ("guideline" or "study") keeps only that kind of document; chunks from an index built
     before doc_type existed count as guidelines. `kinds` keeps only those chunk kinds (e.g. recommendations).
+    `query_vector` is the query's MedEmbed vector when the caller already has it (saves encoding it again).
     Returns chunk dicts with 'rerank_score' (adjusted) in ranked order.
     """
     index = _index()
@@ -81,7 +84,8 @@ def retrieve_guideline_passages(
     for q in [query, *(extra_queries or [])]:
         if not q:
             continue
-        for h in index.search(vec_search.model.encode(q), query=q, top_k=candidates, source=source or None,
+        vec = query_vector if (q == query and query_vector is not None) else vec_search.model.encode(q)
+        for h in index.search(vec, query=q, top_k=candidates, source=source or None,
                               doc_type=doc_type, kinds=kinds):
             pool.setdefault(h["id"], h)
     if not pool:
@@ -261,12 +265,78 @@ def term_pattern(term: str) -> re.Pattern:
     return re.compile(r"(?<![\w-])" + r"[\s\-]+".join(parts) + r"(?![\w-])", re.IGNORECASE)
 
 
-def glossary(index: GuidelineIndex | None = None) -> dict:
-    """{source: {term: [chunk ids that define it]}}, only terms some recommendation of that guideline uses."""
+GLOSSARY_FILE = "glossary.json"
+
+
+def _glossary_key(index) -> str:
+    """Changes when the index files or the glossary rules change, so a stale cache file is never used."""
+    import hashlib
+    parts = [str(GLOSSARY_MAX_SHARE), _GLOSSARY_BAD.pattern, " ".join(sorted(_GLOSSARY_STOP))]
+    parts += [p.pattern for p in GLOSSARY_PATTERNS]
+    index_dir = getattr(index, "index_dir", None)
+    if index_dir is not None:
+        for name in (CHUNKS_FILE, EMBEDDINGS_FILE):
+            f = Path(index_dir) / name
+            if f.exists():
+                st = f.stat()
+                parts.append(f"{name}:{st.st_size}:{st.st_mtime_ns}")
+    parts.append(str(len(index.chunks)))
+    return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def _cache_path(index) -> Path | None:
+    index_dir = getattr(index, "index_dir", None)
+    return Path(index_dir) / GLOSSARY_FILE if index_dir is not None else None
+
+
+def _load_glossary(index) -> dict | None:
+    path = _cache_path(index)
+    if path is None or not path.exists():
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("key") == _glossary_key(index):
+            return data["glossary"]
+    except (OSError, ValueError, KeyError) as e:
+        logging.warning(f"Glossary cache unreadable, rebuilding: {e}")
+    return None
+
+
+def _save_glossary(index, out: dict) -> None:
+    path = _cache_path(index)
+    if path is None:
+        return
+    try:
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"key": _glossary_key(index), "glossary": out}, f, ensure_ascii=False)
+        tmp.replace(path)
+    except OSError as e:
+        logging.warning(f"Could not save glossary cache to {path}: {e}")
+
+
+def glossary(index: GuidelineIndex | None = None, use_cache: bool = True) -> dict:
+    """{source: {term: [chunk ids that define it]}}, only terms some recommendation of that guideline uses.
+    Saved as glossary.json next to the index (built at ingest) and reused until the index or these rules change."""
     global _GLOSSARY
     if _GLOSSARY is not None and index is None:
         return _GLOSSARY
+    shared = index is None
     index = index or _index()
+    cached = _load_glossary(index) if use_cache else None
+    if cached is not None:
+        if shared:
+            _GLOSSARY = cached
+        return cached
+    out = _build_glossary(index)
+    _save_glossary(index, out)
+    if shared:
+        _GLOSSARY = out
+    return out
+
+
+def _build_glossary(index) -> dict:
     recs: dict[str, list[str]] = {}
     for c in index.chunks:
         if c.get("kind") == "recommendation":
@@ -289,7 +359,6 @@ def glossary(index: GuidelineIndex | None = None) -> dict:
             uses = sum(1 for t in texts if term_pattern(term).search(t))
             if uses and uses <= max(3, GLOSSARY_MAX_SHARE * len(texts)):
                 out.setdefault(source, {})[term] = ids
-    _GLOSSARY = out
     return out
 
 

@@ -30,3 +30,32 @@ def test_overlapping_chunks_join_without_repeat():
     assert gs._join_overlapping(a, b) == ("Table 3. Risk-Enhancing Factors. Family history of premature ASCVD. "
                                           "Metabolic syndrome with elevated triglycerides. Chronic kidney disease.")
     assert gs._join_overlapping("first part", "second part") == "first part second part"
+
+
+class _FakeIndex:
+    def __init__(self, index_dir):
+        self.index_dir = index_dir
+        self.chunks = [
+            {"source": "G", "kind": "recommendation", "text": "1 (I, A): In resistant hypertension, add spironolactone."},
+            {"source": "G", "kind": "text", "text": "Resistant hypertension is defined as BP above goal on three drugs."},
+        ]
+
+
+def test_glossary_saved_and_reused(tmp_path, monkeypatch):
+    (tmp_path / "chunks.jsonl").write_text("x")
+    index = _FakeIndex(tmp_path)
+    first = gs.glossary(index)
+    assert first == {"G": {"resistant hypertension": [1]}}
+    assert (tmp_path / gs.GLOSSARY_FILE).exists()
+    monkeypatch.setattr(gs, "_build_glossary", lambda _: (_ for _ in ()).throw(AssertionError("rebuilt")))
+    assert gs.glossary(index) == first
+
+
+def test_glossary_rebuilt_when_index_changes(tmp_path):
+    (tmp_path / "chunks.jsonl").write_text("x")
+    index = _FakeIndex(tmp_path)
+    gs.glossary(index)
+    index.chunks[1]["text"] = "Refractory hypertension is defined as BP above goal on five drugs."
+    index.chunks[0]["text"] = "1 (I, A): In refractory hypertension, refer."
+    (tmp_path / "chunks.jsonl").write_text("changed index")
+    assert gs.glossary(index) == {"G": {"refractory hypertension": [1]}}
