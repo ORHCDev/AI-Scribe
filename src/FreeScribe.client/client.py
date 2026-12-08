@@ -72,6 +72,7 @@ from utils.referral_form_processor import get_referral_labels, get_referral_json
 from utils import referral_requisition
 from utils import ebm
 from utils import compare_plan
+from utils import oa_output
 from utils.lab_analysis import analyze_plan_for_labs, pick_most_extensive
 from utils import med_eform
 from utils.note_prompts import with_speaker_rules, TRANSCRIPT_SPEAKER_RULES
@@ -2102,6 +2103,50 @@ def save_ebm_action_plan():
     threading.Thread(target=worker, daemon=True).start()
 
 
+# ── Add to Oscar: save the chatbot's evidence answer to the OAoutputHG eForm (fid 206) ──────
+OA_OUTPUT_LABEL = "Add to Oscar"
+
+
+def add_evidence_to_oscar(demo_no, text):
+    """Write the full evidence-search answer to the patient's OAoutputHG eForm (fid 206) and submit
+    it in a hidden frame of the main Oscar window."""
+    if not (text or "").strip():
+        return
+    oscar_conn = chatbot.oscar
+    if oscar_conn is None or oscar_conn.driver is None:
+        messagebox.showwarning(OA_OUTPUT_LABEL, "Oscar is not connected. Click \"Open Oscar\" first.")
+        return
+    try:
+        demo_no = int(demo_no)
+    except (TypeError, ValueError):
+        messagebox.showwarning(OA_OUTPUT_LABEL, "No patient is selected for this evidence search.")
+        return
+
+    def worker():
+        try:
+            driver = oscar_conn.driver
+            print(f"[{OA_OUTPUT_LABEL}] demographic {demo_no}: saving the evidence answer to "
+                  f"{oa_output.OA_OUTPUT_FORM_NAME} (fid {oa_output.OA_OUTPUT_FORM_FID})")
+            url = oa_output.form_url(oscar_conn.new_eform_template, demo_no)
+            driver.switch_to.window(oscar_conn.home_window)
+            driver.set_script_timeout(60)
+            result = driver.execute_async_script(
+                oa_output.OA_OUTPUT_FRAME_JS, url, oa_output.OA_OUTPUT_FIELD_ID, text,
+                oa_output.OA_OUTPUT_SUBMIT_NAME) or {}
+            if result.get("missing"):
+                print(f"[{OA_OUTPUT_LABEL}] the eForm has no \"{result['missing']}\"")
+                return root.after(0, messagebox.showerror, OA_OUTPUT_LABEL,
+                                  f"The {oa_output.OA_OUTPUT_FORM_NAME} eForm is missing "
+                                  f"\"{result['missing']}\"; the answer was not saved.")
+            print(f"[{OA_OUTPUT_LABEL}] answer submitted")
+        except Exception as e:
+            print(f"[{OA_OUTPUT_LABEL}] failed ({type(e).__name__}): {e}")
+            root.after(0, messagebox.showerror, OA_OUTPUT_LABEL,
+                       f"Could not save the answer to Oscar ({type(e).__name__}): {e}")
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
 # ── Compare Action Plan: EBM rules' plan (A) vs the evidence chatbot's summary (B) ──────────
 # Generate Note runs the EBM prompt's code unchanged (plan A in the result box), then asks the chatbot
 # compare_plan.QUESTION with evidence search, so the question and full answer show in the chat window;
@@ -3307,6 +3352,7 @@ def _show_saved_chat(saved_id):
     chat_history_listbox.insert(tk.END, chatbot.get_chat_label(saved_id))
 
 def _reset_chat_log():
+    chat_log_display.clear_add_to_oscar_callback()
     chat_log_display.scrolled_text.config(state='normal')
     chat_log_display.scrolled_text.delete("1.0", tk.END)
     chat_log_display.scrolled_text.insert("1.0", "Chat Log\n\n")
@@ -3323,6 +3369,7 @@ def chatbot_send_message(text=None, workflow=None, on_result=None, user_label="U
     if not input or input == "Type a message…":
         return False
     chat_user_input.scrolled_text.delete("1.0", tk.END)
+    chat_log_display.clear_add_to_oscar_callback()
 
     # display user's input message
     chat_log_display.scrolled_text.config(state='normal')
@@ -3415,6 +3462,15 @@ def chatbot_send_message(text=None, workflow=None, on_result=None, user_label="U
                 chat_log_display.scrolled_text.insert(tk.END, "\n")
                 chat_log_display.scrolled_text.window_create(tk.END, window=dropdown)
                 chat_log_display.scrolled_text.insert(tk.END, "\n")
+
+            # After an evidence search on a patient, offer to save the full answer to the
+            # OAoutputHG eForm (fid 206) for the patient it was run for.
+            evidence_demo = metadata.get("evidence_demo_no") or chatbot.curr_demo
+            if workflow_type in ("evidence_search", "evidence_rag") and evidence_demo:
+                chat_log_display.set_add_to_oscar_callback(
+                    lambda demo=evidence_demo, answer=resp: add_evidence_to_oscar(demo, answer))
+            else:
+                chat_log_display.clear_add_to_oscar_callback()
 
             chat_log_display.scrolled_text.insert(tk.END, "\n\n")
             chat_log_display.scrolled_text.config(state='disabled')
@@ -3527,6 +3583,7 @@ def load_chat_history_session(event=None):
         _show_saved_chat(saved_id)
 
     text = chatbot.load_chat(selected_id)
+    chat_log_display.clear_add_to_oscar_callback()
     chat_log_display.scrolled_text.config(state='normal')
     chat_log_display.scrolled_text.delete("1.0", tk.END)
     chat_log_display.scrolled_text.insert(tk.END, text)

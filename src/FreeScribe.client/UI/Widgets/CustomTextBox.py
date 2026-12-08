@@ -64,6 +64,7 @@ class CustomTextBox(tk.Frame):
         self.get_eform_callback = None
         self.download_callback = None
         self.cancel_callback = None
+        self.add_to_oscar_callback = None
 
         # Buttons, in order of appearance
         if new_ui:
@@ -170,6 +171,14 @@ class CustomTextBox(tk.Frame):
             borderwidth=1
         )
 
+        self.add_to_oscar_button = tk.Button(
+            self.right_button_frame,
+            text="Add to Oscar",
+            command=self._add_to_oscar,
+            relief="raised",
+            borderwidth=1
+        )
+
         # Button order
         if new_ui:
             self._button_order = [
@@ -179,7 +188,8 @@ class CustomTextBox(tk.Frame):
                 self.get_eforms_button,
                 self.download_button,
                 self.cancel_button,
-                self.copy_button
+                self.copy_button,
+                self.add_to_oscar_button
             ]
         else:
             self._button_order = [
@@ -191,7 +201,8 @@ class CustomTextBox(tk.Frame):
                 self.get_eforms_button,
                 self.download_button,
                 self.cancel_button,
-                self.copy_button
+                self.copy_button,
+                self.add_to_oscar_button
             ]
 
         for button in self._button_order:
@@ -409,7 +420,22 @@ class CustomTextBox(tk.Frame):
                 state="normal" if active else "disabled"
             )
 
-    
+    # Add to Oscar button
+    def set_add_to_oscar_callback(self, callback):
+        """Show the Add to Oscar button and run `callback` when it is clicked."""
+        self.add_to_oscar_callback = callback
+
+        if self.add_to_oscar_callback:
+            self._show_button(self.add_to_oscar_button)
+
+    def clear_add_to_oscar_callback(self):
+        """Hide the Add to Oscar button and forget its callback."""
+        self.add_to_oscar_callback = None
+        self.add_to_oscar_button.pack_forget()
+
+    def _add_to_oscar(self):
+        if self.add_to_oscar_callback:
+            self.add_to_oscar_callback()
 
     def copy_text(self):
         """
