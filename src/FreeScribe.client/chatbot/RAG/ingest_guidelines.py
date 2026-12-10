@@ -37,6 +37,11 @@ WS_RE = re.compile(r"[ \t]+")
 REFERENCES_START_RE = re.compile(
     r"(?:^|\s)(?:(?:\d{1,2}\.\s*)?(?:REFERENCES|References)(?=\s*$|\s+1\.\s)|PRESIDENTS AND STAFF(?=\s|$))"
 )
+# Blocks kept on the page where the reference list starts: CCS guidelines print recommendation boxes beside the
+# first references (2020 CCS AF recommendations 125-129 and 2017 CCS perioperative 27-29 were on that page)
+REC_BOX_BLOCK_RE = re.compile(
+    r"^(?:RECOMMENDATIONS?$|Values and preferences\b|Practical tip\b)|\bWe\s+(?:strongly\s+)?(?:recommend|suggest)\b"
+    r"|\(\s*(?:Strong|Conditional|Weak)\s+Recommenda", re.IGNORECASE)
 SINGLE_REF_RE = re.compile(r"^S?\d{1,3}(?:[.-]\d{1,3})*\.\s+[A-Z][a-zA-Z'\-]+ [A-Z]{1,3}[,.]")
 
 # Journal page numbers. 2019/2023 Circulation PDFs embed e-page labels; the ESC copy has no
@@ -110,10 +115,40 @@ GRADE_HEAD_RE = re.compile(r"(?:^|\s)RECOMMENDATIONS?\s")
 # Lettered sub-items of one graded recommendation: "we recommend use of: a. GLP-1RA ... (Strong ...), b. SGLT2i ..."
 GRADE_SUBITEM_RE = re.compile(r"^\W*(?P<letter>[b-h])\.\s+(?P<item>.+)$", re.DOTALL)
 GRADE_STEM_RE = re.compile(r"^(?P<stem>.+?:)\s*a\.\s+", re.DOTALL)
+# CCS items run past 99 (2020 CCS AF: 129 recommendations)
+GRADE_ITEM_RE = re.compile(r"(?:^|\s)\d{1,3}\.\s+(?=[A-Z])")
 GRADE_VERB_RE = re.compile(r"\bWe\s+(?:strongly\s+)?(?:recommend|suggest)", re.IGNORECASE)
+# KDIGO: "Recommendation 1.2.2.1: We recommend ... (1C)." and "Practice Point 1.2.2.2: ..." (ungraded advice,
+# indexed as recommendations too). Each is printed twice (summary at the front, then in its chapter): the chapter's
+# copy is kept.
+# (a run-in heading may come first: "Dietary approaches. Practice Point 3.14.4: ...")
+KDIGO_ITEM_RE = re.compile(
+    r"^(?:[A-Z][A-Za-z ]{0,40}\.\s+)?(?P<kind>Recommendation|Practice Point)\s+(?P<id>\d+(?:\.\d+){1,4}):\s+")
+# the grade ends the sentence, or comes before a list: "... an SGLT2i for the following (1A): - T2D and eGFR ..."
+KDIGO_GRADE_RE = re.compile(r"\s*\(\s*(?P<strength>[12])\s*(?P<quality>[A-D])\s*\)")
+# ADA Standards of Care: recommendation boxes of numbered items ("10.1 Blood pressure should be ..."), each
+# sentence group ending in an evidence grade (A, B, C, E) at the end of its line. Read by layout: in the text
+# stream a grade cannot be told from a sentence that starts with "A". An item's lines share its first line's left
+# edge (indented in the box); the discussion around the box does not. Only these sections are read (the rest is
+# not cardiology): 2 diagnosis and classification, 6 glycemic goals and hypoglycemia, 8 obesity, 9 pharmacologic
+# therapy, 10 cardiovascular disease and risk management, 11 chronic kidney disease.
+ADA_SECTIONS = {2, 6, 8, 9, 10, 11}
+ADA_DOC_RE = re.compile(r"Standards\s+of\s+Care\s+in\s+Diabetes", re.IGNORECASE)
+ADA_LINE_NUM_RE = re.compile(r"^(?P<num>(?P<sec>\d{1,2})\.\d{1,2}[a-z]?)\s+(?=[A-Z])")
+# Each grade is a text span of its own (the letter alone), marked "\x00A\x00" while an item is read. A grade before
+# a capital, a number or the item's end closes a sentence group; one before a lowercase word is inside a sentence
+# ("... benefit A or a GLP-1 RA with ... B is recommended").
+ADA_GRADES = {"A", "B", "C", "E"}
+ADA_GRADE_END_RE = re.compile(r"\x00([ABCE])\x00\s*(?=[^a-z\s]|$)")
+ADA_GRADE_MARK_RE = re.compile(r"\x00([ABCE])\x00")
+# Diabetes Canada: "1. All individuals with diabetes should ... including: a. A1C <=7.0% ... [Grade C, Level 3
+# (28,29)] b. ..." - numbered items, often with lettered (and roman) sub-items, each with its own grade
+DC_GRADE_RE = re.compile(r"\[\s*Grade\s+(?P<grade>[A-D])\s*,\s*(?P<level>Level\s+\d[ABC]?|Consensus)[^\]]*\]")
+DC_ITEM_RE = re.compile(r"(?:^|\s)(?P<num>\d{1,2})\.\s+(?=[A-Z])")
+DC_SUB_RE = re.compile(r"(?:^|\s)(?P<mark>[a-h]|i{1,3}|iv|vi{0,3}|ix)\.\s+(?=[A-Z\d<>≤≥])")
 # Wording every graded recommendation has; a "row" without it is a figure legend or table that was caught.
 REC_VERB_RE = re.compile(
-    r"recommend|\bshould\b|reasonable|considered|indicated|useful|beneficial|effective|preferred|harmful"
+    r"recommend|suggest|\bshould\b|reasonable|considered|indicated|useful|beneficial|effective|preferred|harmful"
     r"|\bmay be\b|\bcan be\b|appropriate|warranted|advised|encouraged|\bmust\b|\bnot\b|\bavoid", re.IGNORECASE)
 MAX_REC_CHARS = 700
 # Reference numbers after a recommendation's last sentence, with an optional footnote mark: ".495", ".*1–23",
@@ -157,6 +192,12 @@ def _fix_symbols(text: str, doc_text: str) -> str:
         text = re.sub(r"\$(?=\d)", "≥", text)
     if doc_text.count("≤") == 0:
         text = re.sub(r"#(?=\d)", "≤", text)
+    # KDIGO and the 2021 chest pain guideline print some ≥ as "‡" ("ACR ‡30 mg/g", "(‡70%)"); the footnote mark
+    # "‡" follows a word, never a space or bracket before a number. "£" for ≤ only where no real ≤ is printed,
+    # since "£" before a number can be a price.
+    text = re.sub(r"(?<=[\s(])‡\s?(?=\d)", "≥", text)
+    if "≤" not in doc_text:
+        text = re.sub(r"(?<=[\s(])£\s?(?=\d)", "≤", text)
     # ESC encodes ≥ / ≤ as ">_" / "<_".
     text = text.replace(">_", "≥").replace("<_", "≤")
     # ESC writes doses as "2 X 2 g/day" (2 × 2 g); the LLM misread it as "2-2 g/day".
@@ -435,12 +476,13 @@ def _recommendations(stream: str, spans: list[tuple], skip: frozenset = frozense
             add(m.start(), strength, quality, label, f"{stem} {sub.group('item').strip()}")
             continue
         stem = ""
-        marks = [x.end() for x in (list(ITEM_RE.finditer(segment))[-1:] + list(GRADE_HEAD_RE.finditer(segment))[-1:])]
+        marks = [x.end() for x in (list(GRADE_ITEM_RE.finditer(segment))[-1:]
+                                   + list(GRADE_HEAD_RE.finditer(segment))[-1:])]
         if marks:
             body = segment[max(marks):]
-        else:
+        else:  # from a little before the verb, so a lead-in ("In patients with ..., we recommend") is kept below
             verbs = list(GRADE_VERB_RE.finditer(segment))
-            body = segment[verbs[-1].start():] if verbs else ""
+            body = segment[max(0, verbs[-1].start() - 400):] if verbs else ""
         if not GRADE_VERB_RE.search(body) or len(body) > 1500:
             continue
         # Start at the sentence that holds "We recommend / we suggest": drops a figure legend caught before the
@@ -452,7 +494,168 @@ def _recommendations(stream: str, spans: list[tuple], skip: frozenset = frozense
         if has_stem:
             stem = has_stem.group("stem")
         add(m.start(), strength, quality, label, body)
+
+    _kdigo_recommendations(stream, spans, meta_at, recs)
+    _dc_recommendations(stream, meta_at, recs)
     return recs
+
+
+def _rec(meta, cor: str, loe: str, label: str, body: str) -> dict | None:
+    """A recommendation record (as _recommendations makes them), or None for summary pages and fragments."""
+    _, page, section, summary = meta
+    body = TRAILING_CITATION_RE.sub("", re.sub(r"\s+", " ", body).strip()).strip()
+    if summary or len(body) < 20:
+        return None
+    return {"page": page, "section": section, "cor": cor, "loe": loe,
+            "text": f"Recommendation ({label}): {_clean_rec_text(body)}"}
+
+
+def _kdigo_recommendations(stream: str, spans: list[tuple], meta_at, recs: list[dict]) -> None:
+    """KDIGO recommendations and practice points, one block each (a block that does not end a sentence is joined
+    with the next one). The last copy of each number is kept: the summary list comes before the chapters."""
+    found = {}
+    bounds = [sp[0] for sp in spans] + [len(stream)]
+    for i, start in enumerate(bounds[:-1]):
+        block = stream[start: bounds[i + 1]].strip()
+        m = KDIGO_ITEM_RE.match(block)
+        if not m:
+            continue
+        body = block[m.end():]
+        j = i + 1
+        while j < len(bounds) - 1 and not re.search(r"[.)]\s*$", body) and j <= i + 3:
+            nxt = stream[bounds[j]: bounds[j + 1]].strip()
+            if KDIGO_ITEM_RE.match(nxt):
+                break
+            body = _join(body, nxt)
+            j += 1
+        if m.group("kind") == "Recommendation":
+            g = KDIGO_GRADE_RE.search(body)
+            if not g:
+                continue
+            body = (body[: g.start()] + body[g.end():]).strip()
+            cor, loe = g.group("strength"), g.group("quality")
+            label = f"KDIGO {m.group('id')}, grade {cor}{loe}"
+        else:
+            cor, loe, label = "Practice Point", "", f"KDIGO Practice Point {m.group('id')}"
+        rec = _rec(meta_at(start), cor, loe, label, body)
+        if rec:
+            found[(m.group("kind"), m.group("id"))] = rec
+    recs.extend(found.values())
+
+
+def _ada_line_join(cur: str, text: str, vocab: Counter) -> str:
+    """Two lines of an item joined: a word broken at the line end ("func-" + "tion", soft hyphen or not) is put
+    back together when the document uses it whole; a real hyphen ("decision-" + "making") is kept."""
+    if cur.endswith("\xad"):
+        return cur[:-1] + text
+    if cur.endswith("-") and text[:1].isdigit():  # "GLP-" + "1 RA"
+        return cur + text
+    broken = re.search(r"([A-Za-z]+)-$", cur)
+    if broken and text[:1].islower():
+        word = broken.group(1) + re.match(r"[a-z]*", text).group(0)
+        return (cur[:-1] if vocab.get(word.lower()) else cur) + text
+    return f"{cur} {text}".strip()
+
+
+def _ada_recommendations(doc, skip_pages: set[int], vocab: Counter) -> list[dict]:
+    """ADA Standards of Care recommendations in ADA_SECTIONS, read from the page layout: one record per graded
+    sentence group ("ADA 10.1, grade A"), with its page and section. An item that runs on at the top of the next
+    column is followed there; one that runs on to the next page is cut, and its ungraded tail left out. Grades
+    inside a sentence ("... benefit A or a GLP-1 RA ... B is recommended") are taken out of the text and named in
+    the label. The last copy of each item is kept."""
+    head = " ".join(doc[i].get_text("text") for i in range(min(3, len(doc))))
+    if not ADA_DOC_RE.search(head):
+        return []
+    sections = {}
+    for _, title, page in doc.get_toc():
+        t = re.match(r"(\d{1,2})\.\s+(.+?)(?::\s*Standards of Care.*)?$", title)
+        if t and int(t.group(1)) in ADA_SECTIONS:
+            sections[t.group(1)] = f"{t.group(1)}. {t.group(2)}"
+    found = {}
+    for page_no, page in enumerate(doc, start=1):
+        if page_no in skip_pages:
+            continue
+        lines = []
+        for b in page.get_text("dict")["blocks"]:
+            for ln in b.get("lines", []):
+                text = "".join(f"\x00{sp['text'].strip()}\x00 " if sp["text"].strip() in ADA_GRADES else sp["text"]
+                               for sp in ln["spans"]).strip()
+                if text:
+                    lines.append((ln["bbox"][0], ln["bbox"][1], text))
+        i = 0
+        while i < len(lines):
+            left, top, first = lines[i]
+            m = ADA_LINE_NUM_RE.match(first)
+            if not m or int(m.group("sec")) not in ADA_SECTIONS:
+                i += 1
+                continue
+            item, j = [first[m.end():]], i + 1
+            while j < len(lines) and not ADA_LINE_NUM_RE.match(lines[j][2]):
+                x, y, text = lines[j]
+                if abs(x - left) < 3 or ADA_GRADE_MARK_RE.fullmatch(text):  # same column, or a grade on its own
+                    pass
+                elif x > left + 50 and y < top - 100 and not item[-1].endswith("\x00"):
+                    left = x  # the item runs on at the top of the next column
+                else:
+                    break
+                item.append(text)
+                top = y
+                j += 1
+            full = ""
+            for line in item:
+                full = _ada_line_join(full, line, vocab)
+            parts = ADA_GRADE_END_RE.split(full)  # text, grade, text, grade, ..., tail
+            groups = [(parts[n], [parts[n + 1]]) for n in range(0, len(parts) - 1, 2)] + [(parts[-1], [])]
+            for k, (text, end_grade) in enumerate(groups):
+                grades = ADA_GRADE_MARK_RE.findall(text) + end_grade
+                body = re.sub(r"\s+", " ", ADA_GRADE_MARK_RE.sub("", text)).strip()
+                if not grades or len(body) < 20:  # a tail with no grade: cut at a page break
+                    continue
+                grade = "/".join(dict.fromkeys(grades))
+                found[(m.group("num"), k)] = {
+                    "page": page_no, "cor": grade, "loe": grade,
+                    "section": sections.get(m.group("sec"), f"Section {m.group('sec')}"),
+                    "text": f"Recommendation (ADA {m.group('num')}, grade {grade}): {body}"}
+            i = j
+    return list(found.values())
+
+
+def _dc_recommendations(stream: str, meta_at, recs: list[dict]) -> None:
+    """Diabetes Canada recommendations: each graded item or sub-item, with the stem of its numbered item (and of
+    its lettered item, for roman sub-items) put back in front, so each record reads as a whole sentence."""
+    prev, stem, substem, last = 0, "", "", ""
+    for m in DC_GRADE_RE.finditer(stream):
+        segment = re.sub(r"\s+", " ", stream[prev: m.start()]).strip()
+        prev = m.end()
+        items = list(DC_ITEM_RE.finditer(segment))
+        if items and len(segment) - items[-1].end() < 900:
+            body = segment[items[-1].end():]
+            stem = substem = ""
+            head = re.match(r"^(?P<stem>.+?:)\s*a\.\s+(?P<rest>.+)$", body)
+            if head:
+                stem, body = head.group("stem"), head.group("rest")
+        else:
+            subs = list(DC_SUB_RE.finditer(segment))
+            sub = subs[-1] if subs else None  # the last sub-item: earlier ones in the segment had no grade
+            if sub and stem:
+                body = segment[sub.end():]
+                if re.fullmatch(r"i{1,3}|iv|vi{0,3}|ix", sub.group("mark")) is None:
+                    substem = ""
+            elif stem and len(segment) < 300:
+                body = f"{last} {segment}"  # a second grade inside one item ("... [Grade C] and diastolic ...")
+            else:
+                stem = substem = ""
+                continue
+        # "c. Age <40 years and 1 of the following: i. Diabetes duration ..." - the lettered item is a stem too
+        lettered = re.match(r"^(?P<stem>.+?:)\s*i\.\s+(?P<rest>.+)$", body)
+        if lettered:
+            substem, body = lettered.group("stem"), lettered.group("rest")
+        last = body
+        text = " ".join(x for x in (stem, substem, body) if x)
+        grade, level = m.group("grade"), m.group("level")
+        rec = _rec(meta_at(m.start()), grade, level, f"Grade {grade}, {level}", text)
+        if rec and REC_VERB_RE.search(text) or rec and stem:
+            recs.append(rec)
 
 
 # ── Recommendation tables, read by layout ─────────────────────────────────────────────────────────────────────
@@ -948,14 +1151,18 @@ def extract_chunks(pdf: Path, max_chars: int = 1200, overlap_chars: int = 200) -
             repeated = re.sub(r"\d+", "#", block) in noise and not KEEP_HEADING_RE.match(block)
             if repeated or len(block) < 3 or _is_noise(block):
                 continue
-            # Everything after the final reference-list heading is references/appendices.
+            # Everything after the final reference-list heading is references/appendices, except recommendation
+            # boxes printed on the same page as the first references.
             ref = REFERENCES_START_RE.search(block)
-            if ref and page_no > len(pages) * 0.4 and page_no >= last_table_page:
+            if stop:
+                if not REC_BOX_BLOCK_RE.search(block):
+                    continue
+            elif ref and page_no > len(pages) * 0.4 and page_no >= last_table_page:
                 block = block[: ref.start()].strip()
                 stop = True
                 last_page = page_no
                 if not block:
-                    break
+                    continue
             block = _repair_words(_fix_symbols(block, doc_text), vocab)
             m = _is_heading(block)
             if m:
@@ -972,12 +1179,11 @@ def extract_chunks(pdf: Path, max_chars: int = 1200, overlap_chars: int = 200) -
                 buf = buf[:-1] + block  # word hyphenated across a line break
             else:
                 buf = f"{buf} {block}".strip() if buf else block
-            if stop:
-                break
         # Chunks never cross pages, so every chunk cites exactly one page.
         if buf:
             chunks.append(_chunk(source, year, page_no, section, buf, pdf, **meta))
     table_recs = _table_recommendations(doc, last_page, summary_pages)
+    ada_recs = _ada_recommendations(doc, summary_pages, vocab)
     doc.close()
     chunks = [c for c in chunks if len(c["text"]) >= 80]
 
@@ -1016,7 +1222,7 @@ def extract_chunks(pdf: Path, max_chars: int = 1200, overlap_chars: int = 200) -
     is_esc = (bool(re.search(r"\bESC\b|European Society of Cardiology", doc_text[:6000]))
               and not TABLE_PAGE_AHA_RE.search(doc_text))
     skip = frozenset({"aha"}) if is_esc else frozenset()
-    for r in _recommendations(stream, spans, skip=skip, esc_tables=esc_tables):
+    for r in _recommendations(stream, spans, skip=skip, esc_tables=esc_tables) + ada_recs:
         key = _norm_key(r["text"].split("): ", 1)[-1])
         if key in seen or _overlaps(key, table_keys):
             continue

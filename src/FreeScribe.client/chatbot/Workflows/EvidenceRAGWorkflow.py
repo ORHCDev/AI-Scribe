@@ -5,7 +5,7 @@ Like EvidenceWorkflow: the selected patient's latest letter as patient context a
 summary. Accuracy comes before completeness: what cannot be checked is left out of the answer.
 
   1. plan        LLM: checklist of the letter's items (problems, symptoms, results, medications, lifestyle) + queries
-  2. retrieval   semantic index: recommendations, discussion and studies per query, then the definitions the
+  2. retrieval   semantic index: recommendations and discussion per query, then the definitions the
                  recommendations use (terms, tables, sections, glossary) from the same guideline
   3. conditions  LLM: each recommendation's conditions met / not met / unknown, with the letter's own words
                  (checked in code); those with a condition not met are dropped; a suggestion from one with a
@@ -16,12 +16,16 @@ summary. Accuracy comes before completeness: what cannot be checked is left out 
   6. render      markdown; its sources (built from the passages, never from the LLM) go to the chat window's
                  collapsible "Sources [N]" list
 
+Trial questions ("which trials fit this patient?") get the trial mode instead: trials found for the letter's items,
+their enrolment criteria checked against the letter. A question about both guidelines and trials gets both
+answers, run at the same time.
 """
 
 import copy
 import json
 import logging
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -36,9 +40,8 @@ from chatbot.Workflows.Workflow import WorkflowContext, WorkflowResult, workflow
 MAX_QUERIES = 8
 # Vector (MedEmbed) candidates per query that MedCPT reranks, per kind; the rerank is most of the search time.
 # Recommendations keep 40: relevant ones sat as deep as vector rank 38 (retrieval probe, 83 selected; 11% lost
-# at 30). Studies: the deepest relevant one was rank 16. Discussion: 30 changed about a quarter of the picks.
-# 90 per query instead of 120, so 8 queries cost about what 6 did.
-REC_CANDIDATES, DISCUSSION_CANDIDATES, STUDY_CANDIDATES = 40, 30, 20
+# at 30). Discussion: 30 changed about a quarter of the picks.
+REC_CANDIDATES, DISCUSSION_CANDIDATES = 40, 30
 # Checklist items (problems, symptoms, results, lifestyle) that no query is about get a query of their own, at
 # most this many, recommendations only (40 candidates each, about half the cost of a full query): without one a
 # suggestion about them could only cite the wrong recommendation, and verification removed it (letter 2: sleep
@@ -52,8 +55,10 @@ TRIAL_PLAN_QUERIES = 6
 # Separate quotas per query, so recommendations and discussion never compete: long discussion passages that
 # repeat the query's words outrank a short recommendation row when they are ranked together (measured: the
 # 2025 BP guideline's hypokalemia screening recommendation fell from rank 1-3 to outside the top 8).
-REC_PER_QUERY, DISCUSSION_PER_QUERY, STUDY_PER_QUERY = 4, 1, 2
-MAX_REC_PASSAGES, MAX_DISCUSSION_PASSAGES, MAX_STUDY_PASSAGES = 20, 6, 8
+# Guideline questions search no studies (trial questions have their own mode); the discussion they would have
+# shared the prompt with gets that room instead: 2 per query, 10 in all (was 1 and 6, plus 8 study passages).
+REC_PER_QUERY, DISCUSSION_PER_QUERY = 4, 2
+MAX_REC_PASSAGES, MAX_DISCUSSION_PASSAGES = 20, 10
 # At most this many of a query's recommendations from one guideline, so another guideline (often a newer or older
 # version) on the same question still gets a slot. Per query only: one guideline can give up to 3 per query, so
 # up to 24 across 8 queries before the cap of MAX_REC_PASSAGES.
@@ -67,6 +72,8 @@ MAX_DEFINITION_PASSAGES = 10
 # The condition check asks about this many recommendations per LLM call, all calls at the same time: one call
 # for all 20 was cut off by the server's reply length (about 3,500 characters: 9 of 20 checked, the rest unknown).
 CONDITION_BATCH = 5
+# A recommendation's "table title" that is really a recommendation sentence (not given to the condition check)
+_REC_SENTENCE_RE = re.compile(r"\b(?:is|are) (?:not )?recommended\b|\bshould\b|\bmay be considered\b", re.IGNORECASE)
 # Characters of a definition given to the condition check, and of a passage given to the verification
 DEFINITION_CHARS, VERIFY_PASSAGE_CHARS = 1500, 1500
 # The general question about a patient ("What are the guideline recommendations for this patient?"): the
@@ -76,10 +83,24 @@ GENERAL_QUESTION_RE = re.compile(r"recommendations?\b.*\b(?:this|the) patient|ne
 # Trial questions ("Which trials fit this patient?") get the trial mode: trials that may fit, each with what it
 # tested and why it fits, after its enrolment criteria are checked against the letter.
 TRIAL_QUESTION_RE = re.compile(r"\b(?:trials?|rcts?)\b|\bstud(?:y|ies)\b", re.IGNORECASE)
+# A trial question that also asks about guidelines ("guideline recommendations and trials that fit") gets both:
+# the guideline answer and the trial answer, run at the same time, one after the other in the reply.
+GUIDELINE_QUESTION_RE = re.compile(r"\bguidelines?\b|\brecommend", re.IGNORECASE)
 # Trials checked against the patient per question, passages per query when looking for them, and passages of
 # each trial's own paper given to the checks (its enrolment criteria, its summary, the passage that matched)
-MAX_TRIALS, TRIAL_HITS_PER_QUERY, TRIAL_PASSAGE_CANDIDATES = 6, 6, 15
-TRIAL_SEARCH_CANDIDATES = 15  # vector candidates per trial query: MedCPT reranks each, so this sets the time
+MAX_TRIALS, TRIAL_HITS_PER_QUERY, TRIAL_PASSAGE_CANDIDATES = 10, 6, 15
+# Vector candidates per trial query (MedCPT reranks each, so this sets the time). A trial paper is about 45
+# passages, so 15 candidates often came from 2-3 papers (measured on 12 item queries: 15 found fewer than the 6
+# trials asked for in 7 of 12 queries and 44 trials in all; 30 filled 10 of 12 and found 53; 40 found 55).
+TRIAL_SEARCH_CANDIDATES = 30
+# Each query's best trials get a place first (round-robin, this many per query), so one problem's trials do not
+# take every place from the others (the best 6 overall were often all heart failure trials)
+TRIALS_PER_QUERY_FIRST = 1
+# Failed enrolment criteria per excluded trial put to the verification (one it confirms keeps the trial out)
+NOT_FIT_REASONS = 3
+# The local models (MedEmbed, MedCPT) are used by one search at a time: a question about guidelines and trials
+# runs both modes at the same time, and only their LLM calls overlap
+_LOCAL_MODELS = threading.RLock()
 # Trial papers are written differently from guideline queries ("patients were randomly assigned..."), so trial
 # mode also asks "randomized trial of patients with <item>" for the letter's items (measured on 3 letters: MedCPT
 # scores went from about -15..0 to +5..+15, and 2 to 5 more trials were found). Up to this many items:
@@ -88,11 +109,46 @@ MAX_TRIAL_ITEM_QUERIES = 10
 TRIAL_MIN_SCORE = -3.0
 TRIAL_CRITERIA_QUERY = "patients were eligible if inclusion criteria exclusion criteria enrolled"
 TRIAL_SUMMARY_QUERY = "patients were randomly assigned compared with primary end point results conclusions"
-# A study document counts as a trial (not a review or an old guideline filed as a study) when at least this many
-# of its passages describe random assignment
-TRIAL_MIN_RANDOM_PASSAGES = 2
-_RANDOM_RE = re.compile(r"\brandom(?:ly assigned|ly allocated|ized|ised|ization|isation)\b", re.IGNORECASE)
+# A study document is a trial when the library names it "RCT <name> for <topic> <year>.pdf". The words "randomly
+# assigned" are not enough: a cohort study, a review and a risk analysis that mention randomized trials were
+# taken for trials and shown by their file names ("1nejm200007063430103"). A Wiki Journal Club summary named
+# "RCT ..." counts even when its text lacks those words.
+_RCT_FILE_RE = re.compile(r"^RCT\b", re.IGNORECASE)
+# Flow-diagram passages ("49 Withdrew consent 14 Were lost to follow-up 224 Randomized"): they repeat "enrolled",
+# "excluded" and "eligibility criteria", so the criteria search found them, and their exit reasons were listed as
+# exclusion criteria. Left out of the passages a trial is checked with.
+_FLOW_COUNT_RE = re.compile(r"\b\d{1,5}\s+(?:Were|Was|Had|Did|Withdrew|Lost|Died|Discontinued|Underwent|Randomi[sz]ed|"
+                            r"Excluded|Declined|Completed|Received|Included|Patients|Participants|Other)\b")
+FLOW_MIN_COUNTS = 4
 _TRIAL_SOURCES = None  # filled on first use from the index
+# Each trial's criteria and summary passages, the same for every question: {source: [passage dicts]}, kept until
+# the index changes (looked up once instead of 2 searches per trial per question)
+_TRIAL_PASSAGES, _TRIAL_PASSAGES_INDEX = {}, None
+# Passages given to the trial criteria check: the enrolment criteria in full, the matched and summary passages
+# shortened (what a trial tested is in its first sentences), so the prompt is about a third shorter
+TRIAL_OTHER_PASSAGE_CHARS = 800
+# Letters abbreviate their problems; trial papers write them out. "randomized trial of patients with HFrEF" ranked
+# A-HeFT (a trial of Black patients) first and left EMPEROR-Reduced out of the top 10; written out, EMPEROR-Reduced,
+# PARADIGM-HF, HEART-FID and EMPHASIS-HF came first. The abbreviation is kept in brackets.
+_TRIAL_TERMS = [(re.compile(p, re.IGNORECASE), full) for p, full in (
+    (r"\bHFrEF\b", "heart failure with reduced ejection fraction"),
+    (r"\bHFpEF\b", "heart failure with preserved ejection fraction"),
+    (r"\bHFmrEF\b", "heart failure with mildly reduced ejection fraction"),
+    (r"\bCHF\b", "chronic heart failure"),
+    (r"\b(?:AF|AFib|A\.? ?fib)\b", "atrial fibrillation"),
+    (r"\bT2DM?\b|\btype (?:II|2) (?:DM|diabetes(?: mellitus)?)\b", "type 2 diabetes"),
+    (r"\bCKD\b", "chronic kidney disease"),
+    (r"\bCAD\b", "coronary artery disease"),
+    (r"\bHTN\b", "hypertension"),
+    (r"\bOSA\b", "obstructive sleep apnea"),
+    (r"\bPAD\b", "peripheral artery disease"),
+    (r"\bMI\b", "myocardial infarction"),
+    (r"\bACS\b", "acute coronary syndrome"),
+    (r"\bHCM\b", "hypertrophic cardiomyopathy"),
+    (r"\bLVH\b", "left ventricular hypertrophy"),
+    (r"\bAS\b", "aortic stenosis"),
+    (r"\bVT\b", "ventricular tachycardia"),
+)]
 # Print each run's queries and retrieved passages (source, page, kind, score; no passage text) to the console
 LOG_RETRIEVAL = True
 
@@ -161,7 +217,9 @@ rhythm, ejection fraction, risk category, laboratory threshold, current or previ
 contraindication. Only what the patient must have or be, never the treatment or test the recommendation
 proposes: for "Permanent pacing is indicated for symptoms directly attributable to sinus node dysfunction"
 the one condition is "symptoms directly attributable to sinus node dysfunction", not "permanent pacing is
-indicated". Use the definitions given to know what a term such as "very high risk" requires. For each
+indicated". When a recommendation's "Table" line names a population or setting the recommendation itself
+does not repeat (e.g. "Recommendations for the treatment of patients with HFrEF"), that population is one of
+its conditions too ("HFrEF"). Use the definitions given to know what a term such as "very high risk" requires. For each
 condition give its status:
 - "met": the letter states it. Copy the exact words of the letter that show it into "evidence".
 - "not_met": the letter states the opposite of this same condition (e.g. "LVEF 55%" against "LVEF 35% or
@@ -170,6 +228,11 @@ condition give its status:
 A diagnosis the letter gives in other words is met: coronary artery disease, chronic coronary disease or
 clinical ASCVD by any coronary stenosis or disease seen on angiography or CT (e.g. "moderate single vessel
 disease"), a previous MI, PCI or CABG, whatever its severity and even without symptoms or ischemia on testing.
+A disease defined by laboratory values is "not_met" when the letter's values are normal by that definition:
+chronic kidney disease (eGFR or creatinine clearance below 60, or urine albumin-creatinine ratio 3 mg/mmol or
+more) is not_met with "eGFR 92" and "ACR 0.9"; quote one of the values. A vague
+term ("cardiorenal dysfunction") does not outweigh normal values. When the definition needs a value the letter
+does not give (only the eGFR, no albumin result), "unknown".
 Name each condition as the recommendation states it, in a few words (e.g. "LVEF 40% or less", "eGFR above
 30"), never a category name such as "risk category". Each evidence is the shortest exact quote that shows it.
 
@@ -203,11 +266,12 @@ tests or monitoring to order, and the evaluation of new symptoms or abnormal fin
 of the CHECKLIST.
 
 RULES
-- Every suggestion cites the guideline recommendation it comes from by its number; discussion, definition and
-  study passages only as support. Prefer ELIGIBLE RECOMMENDATIONS; one under CONDITIONS NOT CONFIRMED only
+- Every suggestion cites the guideline recommendation it comes from by its number; discussion and definition
+  passages only as support. Prefer ELIGIBLE RECOMMENDATIONS; one under CONDITIONS NOT CONFIRMED only
   when the letter makes it likely to apply, and then "verify" says which conditions to confirm first.
 - reason: one or two sentences - what the cited recommendation says and which facts of the letter make it
-  apply; when a trial backs it, add its result in a few words and cite that passage too.
+  apply; when a discussion passage gives a trial result behind it, add that result in a few words and cite
+  that passage too.
 - verify: what to check before acting (a condition, dose, interaction, result, or a trial population that
   differs from the patient); empty if nothing.
 - What the patient already receives or does is not a suggestion: put it in in_line.
@@ -278,15 +342,33 @@ TRIALS (each with passages from its own paper)
 
 For each trial, list its main enrolment criteria exactly as its passages state them, each marked "inclusion"
 (patients had to have it, e.g. "LVEF 35% or less") or "exclusion" (patients with it were left out, e.g. "acute
-pulmonary edema"). Only criteria written in the passages; an empty list when they give none. For each, say
+pulmonary edema"). Only criteria written in the passages; an empty list when they give none. Why patients
+left or were dropped after screening (withdrew consent, lost to follow-up, protocol violation, counts in a flow
+diagram) are not enrolment criteria. For each, say
 whether the letter shows the patient HAS it:
 - "yes": the letter states the patient has it; a value inside the criterion's range counts (e.g. "NYHA 2" for
   "NYHA class II to IV", "LVEF 25%" for "LVEF 35% or less"). Copy the exact words of the letter into "evidence".
 - "no": the letter states the patient does not have it (about this same thing, e.g. "LVEF 55%" against "LVEF
   35% or less"). Copy the exact words of the letter into "evidence". Words about something else are no reason.
 - "unknown": the letter does not say (evidence ""). Never infer from what is usual, likely or typical.
+A disease defined by laboratory values is "no" when the letter's values are normal by that definition:
+chronic kidney disease (eGFR or creatinine clearance below 60, or urine albumin-creatinine ratio 3 mg/mmol or
+more) is "no" with "eGFR 92" and "ACR 0.9"; quote one of the values. A vague
+term ("cardiorenal dysfunction") does not outweigh normal values. When the definition needs a value the letter
+does not give (only the eGFR, no albumin result), "unknown".
 A patient taking a drug has an indication for it: "indication for a statin" is "yes" when the letter lists a
 statin (quote it).
+Mark each criterion as the paper lists it: what it requires ("aged 60 or older with a cardiovascular risk
+factor", "were eligible if") is "inclusion" even when the sentence is long; only what it names as a reason to
+leave patients out is "exclusion".
+Leave out criteria about already taking, or recently having taken, the treatment the trial tested or its drug
+class (e.g. "GLP-1 receptor agonist within 90 days" in a semaglutide trial, "prior SGLT2 inhibitor" in a
+dapagliflozin trial): a patient already on that treatment is who the trial's result is about. Keep criteria
+about other treatments.
+When the paper requires any one of several (e.g. "at least one of: cardiovascular disease, chronic kidney
+disease, age 75 or older"), list them as ONE inclusion criterion, "yes" when the letter shows any of them.
+A closely equivalent measure of the same thing counts, named in the evidence (creatinine clearance for eGFR).
+"Indication for" the treatment the trial tested is left out like taking it.
 Each criterion in a few words; each evidence the shortest exact quote that shows it.
 
 Respond ONLY with JSON, one [criterion, inclusion or exclusion, yes / no / unknown, evidence] list per criterion:
@@ -312,6 +394,8 @@ For each trial above write:
 - what: one or two sentences from its passages - who was enrolled, what was compared, the main result.
 - why_fit: the inclusion criteria (what the trial required, e.g. its disease and LVEF) the letter shows the
   patient meets, with the letter's facts; not the exclusions the patient happens not to have.
+  If the letter lists the treatment the trial tested or its drug class, say so ("already on empagliflozin, the
+  class this trial tested").
 Use ONLY the passages and the letter; copy every number from them. Cite only that trial's passages, by their
 numbers. List the trials most relevant to the patient first; leave a trial out only when its passages do not
 say what it tested.
@@ -335,15 +419,21 @@ For each statement give:
   "supported": true only if what it says about the trial is in its passages (a faithful paraphrase is fine).
   "fits_patient": false if the letter shows the patient is outside the trial's enrolled population: a
   required criterion the letter shows is not the case (use the latest value: e.g. LVEF now 55% when the trial
-  required 35% or less), or an exclusion the patient has (e.g. a trial of people without heart disease or
-  without an indication for a statin, when the patient has heart failure or takes a statin). The patient
-  already receiving the trial's treatment does not by itself matter.
+  required 35% or less), or an exclusion the patient has (e.g. a trial of people without heart disease,
+  when the patient has heart failure). The patient
+  already receiving the trial's treatment does not matter (a patient on it is who the result is about), nor
+  does having the disease or risk factor the trial enrolled. When false, "evidence": the exact words of the
+  letter that show it (copied, the shortest quote); without such words, true.
 - For a trial said not to fit (id X1, X2, ...): "supported": true only if the letter's words really show the
   patient does not meet that criterion; a value inside the criterion's range is not a reason (e.g. "NYHA 2"
   does not contradict "NYHA class II to IV"), nor are words about something else. "fits_patient": true.
+  For "it left out patients with ...": "supported" false when the passages show those patients were enrolled
+  (e.g. "patients aged 60 or older with a risk factor were eligible").
+  Something the trial required to enter (an age, a disease, a risk factor) is never a reason, even when the
+  statement words it as something the patient "has".
 - "reason": a few words when either is false.
 
-Respond ONLY with JSON: {{"results": [{{"id": "T1", "supported": true, "fits_patient": true, "reason": ""}}]}}"""
+Respond ONLY with JSON: {{"results": [{{"id": "T1", "supported": true, "fits_patient": true, "reason": "", "evidence": ""}}]}}"""
 
 
 
@@ -360,6 +450,103 @@ def _definition_keys(definitions: list[dict]) -> list[tuple]:
 
 def _keep(passages: list[dict]) -> list[dict]:
     return [p for p in passages if p.get("rerank_score", 0.0) >= MIN_RERANK_SCORE]
+
+
+def _not_fit_rule(condition: str) -> str:
+    """How a failed criterion is put to the verification: an exclusion as what the paper left out ("it left out
+    patients with age 60 or more ..."), so a requirement the check marked as an exclusion (SUSTAIN-6 enrolled
+    patients aged 60 or more with a risk factor) reads as what the passages contradict, not "it requires has ..."."""
+    m = re.fullmatch(r"has (.+) \(exclusion\)", condition)
+    return f"it left out patients with {m.group(1)}" if m else f"it requires {condition}"
+
+
+_INCLUSION_CUE_RE = re.compile(r"inclusion criteri|were eligible|eligible if|eligible patients|were included", re.I)
+_EXCLUSION_CUE_RE = re.compile(r"exclusion criteri|were excluded|excluded if|not eligible", re.I)
+
+
+def _paper_texts(source: str) -> list[str]:
+    """All passages of one trial paper, in page order (the eligibility text can be in a passage not retrieved)."""
+    from chatbot.RAG.guideline_search import _index
+    return [c["text"] for c in _index().chunks if c.get("source") == source]
+
+
+def _criteria_direction(criteria: list, texts: list[str]) -> list:
+    """Each criterion marked "exclusion" is set to "inclusion" when the trial's own text has it after an inclusion
+    heading ("Key inclusion criteria were ... an age of 60 years or more with at least one cardiovascular risk
+    factor"): a passage cut just before "Key exclusion criteria" made the check call it an exclusion, and SUSTAIN-6
+    was ruled out for a 75-year-old. Found by the criterion's first words; left as it is when not found."""
+    out = []
+    for c in criteria:
+        if isinstance(c, list) and len(c) >= 2 and str(c[1]).strip().lower() == "exclusion":
+            key = " ".join(re.sub(r"[^a-z0-9%.<>≥≤ ]", " ", str(c[0]).lower()).split())[:30]
+            for text in texts if len(key) >= 12 else []:
+                flat = " ".join(re.sub(r"[^a-z0-9%.<>≥≤ ]", " ", text.lower()).split())
+                i = flat.find(key)
+                if i < 0:
+                    continue
+                before = flat[max(0, i - 600):i]
+                inc = [m.end() for m in _INCLUSION_CUE_RE.finditer(before)]
+                exc = [m.end() for m in _EXCLUSION_CUE_RE.finditer(before)]
+                if inc and (not exc or inc[-1] > exc[-1]):
+                    c = [c[0], "inclusion"] + list(c[2:])
+                    break
+        out.append(c)
+    return out
+
+
+def _short_name(source: str) -> str:
+    """A trial's name from its library name: "RCT EMPEROR-Reduced for HFrEF 2020" -> "EMPEROR-Reduced"."""
+    return re.sub(r"\s+for\s+.*$", "", re.sub(r"^RCT\s+", "", source, flags=re.IGNORECASE)).strip() or source
+
+
+def _in_batch(rows: list, batch: list[int]) -> list[dict]:
+    """A check reply's rows numbered within the batch they answer. An "n" outside the batch is renumbered by
+    position when the reply has one row per item, else dropped: a batch of only TRIAL 10 came back as "n": 1, and
+    its criteria overwrote trial 1's (EMPEROR-Reduced was shown with CASTLE-AF's criteria)."""
+    rows = [x for x in rows if isinstance(x, dict)]
+    out = []
+    for i, x in enumerate(rows):
+        n = checks._cites(x.get("n"))
+        n = n[0] if n and n[0] in batch else (batch[i] if len(rows) == len(batch) else None)
+        if n is not None:
+            out.append(dict(x, n=n))
+    return out
+
+
+def _trial_term(text: str) -> str:
+    """A letter's problem with its abbreviation written out for the trial search: "HFrEF" ->
+    "heart failure with reduced ejection fraction (HFrEF)"."""
+    for pattern, full in _TRIAL_TERMS:
+        m = pattern.search(text)
+        if m and full.lower() not in text.lower():
+            return pattern.sub(f"{full} ({m.group(0)})", text, count=1)
+    return text
+
+
+def _trial_chars(passage: dict) -> int:
+    """How much of a trial passage the criteria check reads: criteria in full, the others shortened."""
+    return VERIFY_PASSAGE_CHARS if passage.get("trial_role") == "criteria" else TRIAL_OTHER_PASSAGE_CHARS
+
+
+def _is_flow(passage: dict) -> bool:
+    """A trial paper's flow-diagram passage (counts of patients screened, excluded, lost): not enrolment criteria."""
+    return len(_FLOW_COUNT_RE.findall(passage.get("text") or "")) >= FLOW_MIN_COUNTS
+
+
+def _combine(guide: WorkflowResult, trial: WorkflowResult) -> WorkflowResult:
+    """The guideline answer, then the trial answer, as one reply: the trial answer's citations [n] continue the
+    guideline answer's numbering, so each number names one entry of the combined source list."""
+    offset = len(guide.sources or [])
+
+    def shift(m):
+        return re.sub(r"\d+", lambda d: str(int(d.group(0)) + offset), m.group(0))
+
+    trial_sources = [{**src, "id": re.sub(r"^\[(\d+)\]", lambda d: f"[{int(d.group(1)) + offset}]", src["id"])}
+                     for src in trial.sources or []]
+    response = f"{guide.response}\n\n{checks._CITE_RE.sub(shift, trial.response)}"
+    metadata = {**(guide.metadata or {}), "mode": "guidelines and trials",
+                "trial_mode": trial.metadata or {}}
+    return WorkflowResult(response=response, sources=[*(guide.sources or []), *trial_sources], metadata=metadata)
 
 
 def _merge(groups: list[list[dict]], limit: int) -> list[dict]:
@@ -421,11 +608,11 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             _log_unreadable("planning", reply)
         return (checklist if patient_context else []), (queries or [question])
 
-    def _search(self, queries: list[str], coverage: list[str] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
-        """(guideline recommendations, guideline discussion, study passages) for the queries; the coverage
-        queries look for recommendations only."""
+    def _search(self, queries: list[str], coverage: list[str] | None = None) -> tuple[list[dict], list[dict]]:
+        """(guideline recommendations, guideline discussion) for the queries; the coverage queries look for
+        recommendations only."""
         recs = self._search_recs(queries, coverage)
-        return (recs, *self._search_other(queries))
+        return recs, self._search_discussion(queries)
 
     @staticmethod
     def _vectors(queries: list[str]) -> dict:
@@ -446,20 +633,16 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
                 for q in [*queries, *(coverage or [])]]
         return _merge(recs, MAX_REC_PASSAGES)
 
-    def _search_other(self, queries: list[str], vectors: dict | None = None) -> tuple[list[dict], list[dict]]:
-        """(guideline discussion, study passages) for the queries."""
+    def _search_discussion(self, queries: list[str], vectors: dict | None = None) -> list[dict]:
+        """Guideline discussion passages for the queries."""
         from chatbot.RAG.rag_models import get_local_search
         search = get_local_search()
         vectors = vectors or self._vectors(queries)
-        discussion, study = [], []
-        for q in queries:
-            discussion.append(_keep(retrieve_guideline_passages(search, q, top_k=DISCUSSION_PER_QUERY,
-                                                                doc_type="guideline", kinds=("text",),
-                                                                candidates=DISCUSSION_CANDIDATES,
-                                                                query_vector=vectors.get(q))))
-            study.append(_keep(retrieve_guideline_passages(search, q, top_k=STUDY_PER_QUERY, doc_type="study",
-                                                           candidates=STUDY_CANDIDATES, query_vector=vectors.get(q))))
-        return _merge(discussion, MAX_DISCUSSION_PASSAGES), _merge(study, MAX_STUDY_PASSAGES)
+        discussion = [_keep(retrieve_guideline_passages(search, q, top_k=DISCUSSION_PER_QUERY, doc_type="guideline",
+                                                        kinds=("text",), candidates=DISCUSSION_CANDIDATES,
+                                                        query_vector=vectors.get(q)))
+                      for q in queries]
+        return _merge(discussion, MAX_DISCUSSION_PASSAGES)
 
     @staticmethod
     def _definitions(recs: list[dict], taken: list[dict]) -> list[dict]:
@@ -498,6 +681,10 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         for n, rec in enumerate(recs, 1):
             defs = [d for d in definitions if n in d["for_rec"]]
             text = f"[{n}] {rec['source']} ({rec.get('year') or 'year ?'}): {rec['text']}"
+            # The table title often names the population ("... in patients with HFrEF"); a "title" that is itself a
+            # recommendation sentence was caught from a neighbouring row and could add a wrong population.
+            if rec.get("table") and not _REC_SENTENCE_RE.search(rec["table"]):
+                text += f"\n    Table: {rec['table']}"
             for d in defs:
                 text += f"\n    Definition of \"{d['defines']}\": {d['text'][:DEFINITION_CHARS]}"
             blocks.append(text)
@@ -509,7 +696,7 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             data = checks.parse_json(reply)
             if data is None:
                 _log_unreadable(f"condition check [{batch[0] + 1}-{batch[-1] + 1}]", reply)
-            return (data or {}).get("recommendations") or []
+            return _in_batch((data or {}).get("recommendations") or [], [i + 1 for i in batch])
 
         with ThreadPoolExecutor(max_workers=len(batches)) as pool:  # the calls run at the same time
             found = [r for part in pool.map(check, batches) for r in part]
@@ -533,7 +720,7 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
 
     @staticmethod
     def _evidence_text(queries: list[str], recs: list[dict], statuses: dict[int, dict], discussion: list[dict],
-                       study: list[dict], definitions: list[dict]) -> str:
+                       definitions: list[dict]) -> str:
         """The evidence for the answer, numbered once across the sections so [n] citations are unique.
         Recommendations are split by their condition check; excluded ones are left out entirely."""
         def rec_block(n, rec):
@@ -554,12 +741,10 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             "CONDITIONS NOT CONFIRMED (a suggestion only with what to confirm in \"verify\")\n" + ("\n\n".join(unknown) or "(none)"),
             "GUIDELINE DISCUSSION (supporting text, not formal recommendations)\n"
             + (format_passages(discussion, start=start) if discussion else "(none found)"),
-            "TRIALS AND OTHER STUDIES (RCTs and other research papers)\n"
-            + (format_passages(study, start=start + len(discussion)) if study else "(none found)"),
         ]
         if definitions:
             sections.append("DEFINITIONS (what the recommendations refer to, from the same guideline)\n"
-                            + format_passages(definitions, start=start + len(discussion) + len(study)))
+                            + format_passages(definitions, start=start + len(discussion)))
         return "\n\n".join(sections)
 
     def _verify(self, answer: dict, passages: dict[int, dict], patient_context: str,
@@ -582,38 +767,67 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
 
     @staticmethod
     def _trial_sources() -> set[str]:
-        """Study documents that are trials: enough of their passages describe random assignment."""
+        """Study documents that are trials: those the library names "RCT ..."."""
         global _TRIAL_SOURCES
         if _TRIAL_SOURCES is None:
             from chatbot.RAG.guideline_search import _index
-            counts = {}
-            for c in _index().chunks:
-                if c.get("doc_type") == "study" and _RANDOM_RE.search(c.get("text") or ""):
-                    counts[c["source"]] = counts.get(c["source"], 0) + 1
-            _TRIAL_SOURCES = {s for s, k in counts.items() if k >= TRIAL_MIN_RANDOM_PASSAGES}
+            _TRIAL_SOURCES = {c["source"] for c in _index().chunks
+                              if c.get("doc_type") == "study" and _RCT_FILE_RE.match(c.get("file") or "")}
         return _TRIAL_SOURCES
 
     def _find_trials(self, queries: list[str]) -> list[dict]:
         """[{"source", "passages": [passage dicts]}] for up to MAX_TRIALS trials, best match first: the passages
-        that matched the queries, plus each trial's enrolment criteria and summary from its own paper."""
+        that matched the queries, plus each trial's enrolment criteria and summary from its own paper. Each
+        query's best TRIALS_PER_QUERY_FIRST trials get a place first (queries in order: the letter's items, then
+        the plan's queries); the remaining places go to the best scores overall."""
+        with _LOCAL_MODELS:
+            return self._find_trials_locked(queries)
+
+    def _find_trials_locked(self, queries: list[str]) -> list[dict]:
         from chatbot.RAG.rag_models import get_local_search
         search, trials = get_local_search(), self._trial_sources()
-        best = {}
+        best, per_query = {}, []
         for q in queries:
-            for h in retrieve_guideline_passages(search, q, top_k=TRIAL_HITS_PER_QUERY, doc_type="study",
-                                                 candidates=TRIAL_SEARCH_CANDIDATES, per_source_cap=1):
-                if h["source"] in trials and h.get("rerank_score", 0.0) >= TRIAL_MIN_SCORE:
-                    if h["rerank_score"] > best.get(h["source"], {}).get("rerank_score", float("-inf")):
-                        best[h["source"]] = h
-        ranked = sorted(best.values(), key=lambda h: h["rerank_score"], reverse=True)[:MAX_TRIALS]
+            hits = [h for h in retrieve_guideline_passages(search, q, top_k=TRIAL_HITS_PER_QUERY, doc_type="study",
+                                                           candidates=TRIAL_SEARCH_CANDIDATES, per_source_cap=1)
+                    if h["source"] in trials and h.get("rerank_score", 0.0) >= TRIAL_MIN_SCORE and not _is_flow(h)]
+            per_query.append([h["source"] for h in hits])  # best first
+            for h in hits:
+                if h["rerank_score"] > best.get(h["source"], {}).get("rerank_score", float("-inf")):
+                    best[h["source"]] = h
+        chosen = []
+        for sources in per_query:
+            for src in [x for x in sources if x not in chosen][:TRIALS_PER_QUERY_FIRST]:
+                if len(chosen) < MAX_TRIALS:
+                    chosen.append(src)
+        for h in sorted(best.values(), key=lambda h: h["rerank_score"], reverse=True):
+            if len(chosen) >= MAX_TRIALS:
+                break
+            if h["source"] not in chosen:
+                chosen.append(h["source"])
+        ranked = sorted((best[x] for x in chosen), key=lambda h: h["rerank_score"], reverse=True)
+        global _TRIAL_PASSAGES, _TRIAL_PASSAGES_INDEX
+        from chatbot.RAG.guideline_search import _index
+        if _TRIAL_PASSAGES_INDEX is not _index():
+            _TRIAL_PASSAGES, _TRIAL_PASSAGES_INDEX = {}, _index()
         out = []
         for hit in ranked:
-            found = {hit["id"]: hit}
-            for q, k in ((TRIAL_CRITERIA_QUERY, 2), (TRIAL_SUMMARY_QUERY, 1)):
-                for h in retrieve_guideline_passages(search, q, top_k=k, source=hit["source"], doc_type="study",
-                                                     candidates=TRIAL_PASSAGE_CANDIDATES, per_source_cap=k):
-                    if h["source"] == hit["source"]:
-                        found.setdefault(h["id"], h)
+            if hit["source"] not in _TRIAL_PASSAGES:
+                own = []
+                for q, k, role in ((TRIAL_CRITERIA_QUERY, 2, "criteria"), (TRIAL_SUMMARY_QUERY, 1, "summary")):
+                    # a few extra, so k remain after flow-diagram passages are left out
+                    found_q = [h for h in retrieve_guideline_passages(
+                                   search, q, top_k=k + 3, source=hit["source"], doc_type="study",
+                                   candidates=TRIAL_PASSAGE_CANDIDATES, per_source_cap=k + 3)
+                               if h["source"] == hit["source"] and not _is_flow(h)]
+                    own += [dict(h, trial_role=role) for h in found_q[:k]
+                            if h["id"] not in {x["id"] for x in own}]
+                _TRIAL_PASSAGES[hit["source"]] = own
+            found = {hit["id"]: dict(hit, trial_role="match")}
+            for h in _TRIAL_PASSAGES[hit["source"]]:
+                found.setdefault(h["id"], h)  # a criteria passage that also matched keeps its full length
+                if h["id"] == hit["id"] and h["trial_role"] == "criteria":
+                    found[h["id"]] = h
             out.append({"source": hit["source"], "passages": list(found.values())})
         return out
 
@@ -635,7 +849,7 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             candidates[n] = {"source": trial["source"], "passages": nums}
             year = trial["passages"][0].get("year") or "year ?"
             blocks.append(f"TRIAL {n}: {trial['source']} ({year})\n" + "\n".join(
-                f"  [{m}] {' '.join(passages[m]['text'].split())[:VERIFY_PASSAGE_CHARS]}" for m in nums))
+                f"  [{m}] {' '.join(passages[m]['text'].split())[:_trial_chars(passages[m])]}" for m in nums))
 
         # enrolment criteria against the letter, CONDITION_BATCH trials per call, the calls at the same time
         numbers = list(candidates)
@@ -648,8 +862,11 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
                 data = checks.parse_json(reply)
                 if data is None:
                     _log_unreadable(f"trial criteria {batch}", reply)
-                return [{"n": x.get("n"), "conditions": checks.criteria_as_conditions(x.get("criteria") or [])}
-                        for x in (data or {}).get("trials") or [] if isinstance(x, dict)]
+                # A reply's "n" outside this batch is renumbered by position: a batch of only TRIAL 10 came back
+                # as "n": 1, and its criteria overwrote trial 1's (EMPEROR-Reduced showed CASTLE-AF's criteria).
+                return [{"n": x["n"], "conditions": checks.criteria_as_conditions(_criteria_direction(
+                            x.get("criteria") or [], _paper_texts(candidates[x["n"]]["source"])))}
+                        for x in _in_batch((data or {}).get("trials") or [], batch)]
 
             with ThreadPoolExecutor(max_workers=len(batches)) as pool:
                 rows = [r for part in pool.map(check, batches) for r in part]
@@ -661,10 +878,13 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         not_fit = []
         for n in numbers:
             if statuses[n]["status"] == checks.EXCLUDED:
-                c = next(c for c in statuses[n]["conditions"] if c["status"] == "not_met")
+                # up to 3 failed criteria: the first was sometimes itself wrong ("LDL 2.6 or higher" not met with
+                # LDL 4.38) while another held (no atherosclerotic disease); one confirmed reason is enough
+                failed = [c for c in statuses[n]["conditions"] if c["status"] == "not_met"][:NOT_FIT_REASONS]
+                c = failed[0]
                 not_fit.append({"name": candidates[n]["source"], "source": candidates[n]["source"],
                                 "cites": candidates[n]["passages"], "condition": c["condition"],
-                                "evidence": c["evidence"],
+                                "evidence": c["evidence"], "failed": failed,
                                 "reason": f'{c["condition"]} - the letter says "{c["evidence"]}"'})
         # "may fit" needs at least one enrolment criterion the letter confirms; with none, nothing ties it to the patient
         open_trials = [n for n in numbers if statuses[n]["status"] != checks.EXCLUDED
@@ -678,7 +898,7 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             block = blocks[n - 1].replace(f"TRIAL {n}:", f"TRIAL {k}:", 1)
             trial_text.append(block.replace("\n", f"\n  Enrolment criteria vs the letter: {crit}\n", 1))
 
-        trials, removed, undecided = [], [], []
+        trials, removed, undecided, written = [], [], [], set()
         if open_trials:
             fields = dict(user_input=question, patient_context=patient_context or "(no patient context)",
                           trials="\n\n".join(trial_text))
@@ -697,10 +917,13 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             open_candidates = {k: candidates[n] for k, n in enumerate(open_trials, 1)}
             unconfirmed = {k: unconfirmed[n] for k, n in enumerate(open_trials, 1) if n in unconfirmed}
             trials, removed = checks.check_trials(parsed, open_candidates, passages, patient_context, unconfirmed)
+            written = {c["source"] for c in open_candidates.values()
+                       if any(_short_name(c["source"]).lower() in (t.get("name") or "").lower() for t in parsed)}
         # one verification call: each kept trial (T1..) and each "not a fit" reason (X1..)
         statements = checks.trial_statements(trials) + [
-            {"id": f"X{i}", "text": f"Trial {x['source']} does not fit: it requires {x['condition']}, and the letter "
-                                    f'says "{x["evidence"]}".', "cites": x["cites"]} for i, x in enumerate(not_fit, 1)]
+            {"id": f"X{i}{chr(97 + j)}", "text": f"Trial {x['source']} does not fit: {_not_fit_rule(c['condition'])}, "
+                                               f'and the letter says "{c["evidence"]}".', "cites": x["cites"]}
+            for i, x in enumerate(not_fit, 1) for j, c in enumerate(x["failed"])]
         if statements and patient_context:
             blocks_v = []
             for s in statements:
@@ -709,27 +932,48 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
                 blocks_v.append(f"{s['id']}: {s['text']}\nCited passages:\n{cited}")
             reply = _ask(context, "evidence_rag_trial_verify", DEFAULT_TRIAL_VERIFY_PROMPT, "verification",
                          patient_context=patient_context, statements="\n\n".join(blocks_v))
-            trials, not_verified = checks.apply_trial_verification(trials, reply)
+            trials, not_verified, doubtful = checks.apply_trial_verification(trials, reply, patient_context)
             removed += not_verified
+            undecided += doubtful
             verdicts = {str(r.get("id", "")).upper(): r for r in (checks.parse_json(reply) or {}).get("results") or []
                         if isinstance(r, dict)}
             kept_not_fit = []
-            for i, x in enumerate(not_fit, 1):  # a reason the check does not confirm: left for the doctor to decide
-                v = verdicts.get(f"X{i}")
-                if v and v.get("supported") is True:
+            for i, x in enumerate(not_fit, 1):  # no reason the check confirms: left for the doctor to decide
+                vs = [verdicts.get(f"X{i}{chr(97 + j)}".upper()) for j in range(len(x["failed"]))]
+                if any(v and v.get("supported") is True for v in vs):
                     kept_not_fit.append(x)
                 else:
                     undecided.append(x)
-                    removed.append(f"not-a-fit reason for {x['source'][:40]}: {(v or {}).get('reason') or 'not verified'}")
+                    removed.append(f"not-a-fit reasons for {x['source'][:40]}: "
+                                   + "; ".join((v or {}).get("reason") or "not verified" for v in vs))
             not_fit = kept_not_fit
         lap("verification (LLM)")
+        # An open trial the answer did not write up (it wrote 1 of 5 in one run, all 5 in the next) or that a check
+        # took out is not dropped without a word: listed for the doctor with how its criteria stand.
+        listed = {t.get("source") for t in trials} | {x.get("source") for x in undecided}
+        for n in open_trials:
+            src = candidates[n]["source"]
+            if src in listed or src in written:  # written up, then removed by a check for its reason
+                continue
+            met = [c["condition"] for c in statuses[n]["conditions"] if c["status"] == "met"]
+            undecided.append({"name": _short_name(src), "source": src, "cites": candidates[n]["passages"],
+                              "note": "may fit, not described here (the letter shows: "
+                                      f"{'; '.join(met[:3]) or 'no criterion yet'})"})
+            removed.append(f"trial '{_short_name(src)}' not written up: listed to check by hand")
         if LOG_RETRIEVAL:
             print(f"[Evidence Rag] trial mode, queries: {queries}")
             for n in numbers:
-                print(f"[Evidence Rag]   trial {n}: {candidates[n]['source'][:70]}  {statuses[n]['status']}")
+                met = sum(c["status"] == "met" for c in statuses[n]["conditions"])
+                print(f"[Evidence Rag]   trial {n}: {candidates[n]['source'][:70]}  {statuses[n]['status']}"
+                      f"  ({met} met of {len(statuses[n]['conditions'])})")
+                for c in statuses[n]["conditions"]:
+                    if c["status"] == "not_met":  # criterion text and the letter's quote (no other letter text)
+                        print(f"[Evidence Rag]       not met: {c['condition'][:90]} | {c['evidence'][:60]}")
             for r in removed:
                 print(f"[Evidence Rag]   removed {r}")
             print(f"[Evidence Rag] seconds per step: {times} - total {round(sum(times.values()), 1)}")
+        for t in trials + undecided:  # "RCT TIME for Hypertension 2022" -> "TIME"
+            t["name"] = _short_name(t["name"])
         resp, sources = checks.render_trials(trials, passages, undecided)
         return WorkflowResult(response=resp, sources=sources,
                               metadata={"queries": queries, "mode": "trials", "removed": removed,
@@ -751,31 +995,76 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         lap("letter")
         checklist, queries = self._plan(resolved_input, patient_context, context)
         lap("plan (LLM)")
-        if TRIAL_QUESTION_RE.search(resolved_input):
-            order = ["problem", "symptom", "result", "medication"]  # lifestyle items are not what trials enrol by
-            items = sorted((c for c in checklist if c["type"] in order), key=lambda c: order.index(c["type"]))
-            trial_queries = [f"randomized trial of patients with {c['text']}" for c in items[:MAX_TRIAL_ITEM_QUERIES]]
-            return self._run_trials(resolved_input, patient_context, trial_queries + queries[:TRIAL_PLAN_QUERIES], context, times,
-                                    lap)
+        if not TRIAL_QUESTION_RE.search(resolved_input):
+            return self._run_guidelines(resolved_input, patient_context, checklist, queries, context,
+                                        times, lap)
+        # Trials enrol by diagnosis, so only the letter's problems get a trial query (the plan's queries still run).
+        # Symptom, result and medication queries found unrelated trials ("mildly hypokinetic" -> a post-MI trial)
+        # and cost about a third of the search time (2 letters: 25-28 s -> 18-21 s). Without problems, the old order.
+        order = ["problem", "symptom", "result", "medication"]  # lifestyle items are not what trials enrol by
+        items = [c for c in checklist if c["type"] == "problem"] or sorted(
+            (c for c in checklist if c["type"] in order), key=lambda c: order.index(c["type"]))
+        trial_queries = [f"randomized trial of patients with {_trial_term(c['text'])}"
+                         for c in items[:MAX_TRIAL_ITEM_QUERIES]]
+        trial_queries += queries[:TRIAL_PLAN_QUERIES]
+        if not GUIDELINE_QUESTION_RE.search(resolved_input):
+            return self._run_trials(resolved_input, patient_context, trial_queries, context, times, lap)
 
+        # guidelines and trials: both modes at the same time (the trial mode with its own step times). The trial
+        # search waits until the recommendations are found: the guideline mode has more LLM steps after its search
+        # (conditions, answer, verification, summary), so its condition check starts first and the trial search
+        # runs during it.
+        trial_times, t1 = {}, [time.perf_counter()]
+        recs_found = threading.Event()
+
+        def trial_lap(step):
+            trial_times[step] = round(time.perf_counter() - t1[0], 1)
+            t1[0] = time.perf_counter()
+
+        def trials():
+            recs_found.wait()
+            t1[0] = time.perf_counter()
+            return self._run_trials(resolved_input, patient_context, trial_queries, context, trial_times, trial_lap)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            trial_job = pool.submit(trials)
+            try:
+                guide = self._run_guidelines(resolved_input, patient_context, checklist, queries, context,
+                                             times, lap, recs_found)
+            finally:
+                recs_found.set()  # also when the guideline mode stopped early
+            trial = trial_job.result()
+        if LOG_RETRIEVAL:
+            print(f"[Evidence Rag] trial part, seconds per step: {trial_times}")
+        return _combine(guide, trial)
+
+    def _run_guidelines(self, resolved_input: str, patient_context: str, checklist: list[dict],
+                        queries: list[str], context: WorkflowContext, times: dict, lap,
+                        recs_found: threading.Event | None = None) -> WorkflowResult:
+        """Guideline mode: recommendations checked against the letter, then suggestions, each verified.
+        `recs_found` is set once the recommendations are found (the trial search waits for it)."""
         coverage = checks.coverage_queries(checks.uncovered_items(checklist, queries), checklist,
                                            MAX_COVERAGE_QUERIES)
         if coverage and LOG_RETRIEVAL:
             print(f"[Evidence Rag] coverage queries: {coverage}")
-        # The condition check (LLM) only needs the recommendations, so it runs while the discussion and study
-        # passages are searched (local models). Its definitions are then checked against the ones found with
+        # The condition check (LLM) only needs the recommendations, so it runs while the discussion passages
+        # are searched (local models). Its definitions are then checked against the ones found with
         # every passage known; if they differ, the condition check is run again, so the result is the same as
         # running the steps one after another.
         try:
-            vectors = self._vectors([*queries, *coverage])
-            recs = self._search_recs(queries, coverage, vectors)
-            lap("search recommendations (local models)")
-            early_definitions = self._definitions(recs, recs)
+            with _LOCAL_MODELS:
+                vectors = self._vectors([*queries, *coverage])
+                recs = self._search_recs(queries, coverage, vectors)
+                lap("search recommendations (local models)")
+                early_definitions = self._definitions(recs, recs)
             with ThreadPoolExecutor(max_workers=1) as pool:
                 early = pool.submit(self._conditions, recs, early_definitions, patient_context, context)
-                discussion, study = self._search_other(queries, vectors)
-                lap("search discussion and studies (local models, during the condition check)")
-                definitions = self._definitions(recs, recs + discussion + study)
+                if recs_found is not None:
+                    recs_found.set()
+                with _LOCAL_MODELS:
+                    discussion = self._search_discussion(queries, vectors)
+                    lap("search discussion (local models, during the condition check)")
+                    definitions = self._definitions(recs, recs + discussion)
                 statuses = early.result()
         except FileNotFoundError as e:
             return WorkflowResult(response=(
@@ -784,17 +1073,17 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         if _definition_keys(definitions) != _definition_keys(early_definitions):
             statuses = self._conditions(recs, definitions, patient_context, context)
             if LOG_RETRIEVAL:
-                print("[Evidence Rag] definitions changed once discussion/studies were known; condition check rerun")
+                print("[Evidence Rag] definitions changed once the discussion was known; condition check rerun")
         lap("condition check (LLM, rest of the wait)")
         self._log(queries, [("guideline recommendations", recs), ("guideline discussion", discussion),
-                            ("studies", study), ("definitions", definitions)], statuses)
+                            ("definitions", definitions)], statuses)
 
         # every passage by its [n]; excluded recommendations are not in the evidence and cannot be cited
         passages = {n: r for n, r in enumerate(recs, 1) if statuses[n]["status"] != checks.EXCLUDED}
-        for n, p in enumerate(discussion + study + definitions, len(recs) + 1):
+        for n, p in enumerate(discussion + definitions, len(recs) + 1):
             passages[n] = p
         eligible = {n for n in passages if n <= len(recs) and statuses[n]["status"] == checks.ELIGIBLE}
-        evidence_text = self._evidence_text(queries, recs, statuses, discussion, study, definitions)
+        evidence_text = self._evidence_text(queries, recs, statuses, discussion, definitions)
 
         if context.conversation_history and context.memory_needed:
             history = "\n".join(context.conversation_history)
@@ -840,7 +1129,7 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             metadata_context = f"PATIENT CONTEXT:\n{patient_context[:2000]}\n\nEVIDENCE:\n{evidence_text[:6000]}"
         metadata = {"queries": queries, "context": metadata_context, "checklist": checklist,
                     "passages": {"recommendation": len(recs), "eligible": len(eligible), "discussion": len(discussion),
-                                 "study": len(study), "definition": len(definitions)},
+                                 "definition": len(definitions)},
                     "removed": removed}
         if answer["suggestions"]:  # the chart summary only from verified suggestions
             summary = self._summary(resp, context)

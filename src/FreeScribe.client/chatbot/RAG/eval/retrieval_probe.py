@@ -36,8 +36,10 @@ DEFAULT_SHOW = 20
 DEFAULT_OUT = "retrieval_probe.csv"
 
 # The workflow's current numbers. Read from the code when it imports; these copies are the fallback.
+# The guideline mode no longer searches studies (trial questions have their own mode); the study numbers are the
+# last ones it used, kept so the probe can still show the study category.
 CURRENT = {"candidates_rec": 40, "candidates_discussion": 30, "candidates_study": 20,
-           "rec": 4, "discussion": 1, "study": 2, "rec_per_guideline": 3,
+           "rec": 4, "discussion": 2, "study": 2, "rec_per_guideline": 3,
            "per_source_cap": 5, "min_score": 0.0}
 
 # (category, doc_type, kinds) as EvidenceRAGWorkflow._search asks for them
@@ -57,8 +59,7 @@ def _current_numbers() -> dict:
         from chatbot.RAG import guideline_search as gs
         from chatbot.Workflows import EvidenceRAGWorkflow as w
         nums.update(candidates_rec=w.REC_CANDIDATES, candidates_discussion=w.DISCUSSION_CANDIDATES,
-                    candidates_study=w.STUDY_CANDIDATES, rec=w.REC_PER_QUERY, discussion=w.DISCUSSION_PER_QUERY,
-                    study=w.STUDY_PER_QUERY,
+                    rec=w.REC_PER_QUERY, discussion=w.DISCUSSION_PER_QUERY,
                     rec_per_guideline=w.REC_PER_GUIDELINE, min_score=w.MIN_RERANK_SCORE,
                     per_source_cap=gs.PER_SOURCE_CAP)
     except Exception as e:  # the workflow imports app modules; the copies above still apply
