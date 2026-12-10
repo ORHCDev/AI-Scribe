@@ -996,7 +996,9 @@ evidence_rag_conditions: |
   contraindication. Only what the patient must have or be, never the treatment or test the recommendation
   proposes: for "Permanent pacing is indicated for symptoms directly attributable to sinus node dysfunction"
   the one condition is "symptoms directly attributable to sinus node dysfunction", not "permanent pacing is
-  indicated". Use the definitions given to know what a term such as "very high risk" requires. For each
+  indicated". When a recommendation's "Table" line names a population or setting the recommendation itself
+  does not repeat (e.g. "Recommendations for the treatment of patients with HFrEF"), that population is one of
+  its conditions too ("HFrEF"). Use the definitions given to know what a term such as "very high risk" requires. For each
   condition give its status:
   - "met": the letter states it. Copy the exact words of the letter that show it into "evidence".
   - "not_met": the letter states the opposite of this same condition (e.g. "LVEF 55%" against "LVEF 35% or
@@ -1005,6 +1007,11 @@ evidence_rag_conditions: |
   A diagnosis the letter gives in other words is met: coronary artery disease, chronic coronary disease or
   clinical ASCVD by any coronary stenosis or disease seen on angiography or CT (e.g. "moderate single vessel
   disease"), a previous MI, PCI or CABG, whatever its severity and even without symptoms or ischemia on testing.
+  A disease defined by laboratory values is "not_met" when the letter's values are normal by that definition:
+  chronic kidney disease (eGFR or creatinine clearance below 60, or urine albumin-creatinine ratio 3 mg/mmol or
+  more) is not_met with "eGFR 92" and "ACR 0.9"; quote one of the values. A vague
+  term ("cardiorenal dysfunction") does not outweigh normal values. When the definition needs a value the letter
+  does not give (only the eGFR, no albumin result), "unknown".
   Name each condition as the recommendation states it, in a few words (e.g. "LVEF 40% or less", "eGFR above
   30"), never a category name such as "risk category". Each evidence is the shortest exact quote that shows it.
 
@@ -1037,11 +1044,12 @@ evidence_rag_answer: |
   of the CHECKLIST.
 
   RULES
-  - Every suggestion cites the guideline recommendation it comes from by its number; discussion, definition and
-    study passages only as support. Prefer ELIGIBLE RECOMMENDATIONS; one under CONDITIONS NOT CONFIRMED only
+  - Every suggestion cites the guideline recommendation it comes from by its number; discussion and definition
+    passages only as support. Prefer ELIGIBLE RECOMMENDATIONS; one under CONDITIONS NOT CONFIRMED only
     when the letter makes it likely to apply, and then "verify" says which conditions to confirm first.
   - reason: one or two sentences - what the cited recommendation says and which facts of the letter make it
-    apply; when a trial backs it, add its result in a few words and cite that passage too.
+    apply; when a discussion passage gives a trial result behind it, add that result in a few words and cite
+    that passage too.
   - verify: what to check before acting (a condition, dose, interaction, result, or a trial population that
     differs from the patient); empty if nothing.
   - What the patient already receives or does is not a suggestion: put it in in_line.
@@ -1110,15 +1118,33 @@ evidence_rag_trial_criteria: |
 
   For each trial, list its main enrolment criteria exactly as its passages state them, each marked "inclusion"
   (patients had to have it, e.g. "LVEF 35% or less") or "exclusion" (patients with it were left out, e.g. "acute
-  pulmonary edema"). Only criteria written in the passages; an empty list when they give none. For each, say
+  pulmonary edema"). Only criteria written in the passages; an empty list when they give none. Why patients
+  left or were dropped after screening (withdrew consent, lost to follow-up, protocol violation, counts in a flow
+  diagram) are not enrolment criteria. For each, say
   whether the letter shows the patient HAS it:
   - "yes": the letter states the patient has it; a value inside the criterion's range counts (e.g. "NYHA 2" for
     "NYHA class II to IV", "LVEF 25%" for "LVEF 35% or less"). Copy the exact words of the letter into "evidence".
   - "no": the letter states the patient does not have it (about this same thing, e.g. "LVEF 55%" against "LVEF
     35% or less"). Copy the exact words of the letter into "evidence". Words about something else are no reason.
   - "unknown": the letter does not say (evidence ""). Never infer from what is usual, likely or typical.
+  A disease defined by laboratory values is "no" when the letter's values are normal by that definition:
+  chronic kidney disease (eGFR or creatinine clearance below 60, or urine albumin-creatinine ratio 3 mg/mmol or
+  more) is "no" with "eGFR 92" and "ACR 0.9"; quote one of the values. A vague
+  term ("cardiorenal dysfunction") does not outweigh normal values. When the definition needs a value the letter
+  does not give (only the eGFR, no albumin result), "unknown".
   A patient taking a drug has an indication for it: "indication for a statin" is "yes" when the letter lists a
   statin (quote it).
+  Mark each criterion as the paper lists it: what it requires ("aged 60 or older with a cardiovascular risk
+  factor", "were eligible if") is "inclusion" even when the sentence is long; only what it names as a reason to
+  leave patients out is "exclusion".
+  Leave out criteria about already taking, or recently having taken, the treatment the trial tested or its drug
+  class (e.g. "GLP-1 receptor agonist within 90 days" in a semaglutide trial, "prior SGLT2 inhibitor" in a
+  dapagliflozin trial): a patient already on that treatment is who the trial's result is about. Keep criteria
+  about other treatments.
+  When the paper requires any one of several (e.g. "at least one of: cardiovascular disease, chronic kidney
+  disease, age 75 or older"), list them as ONE inclusion criterion, "yes" when the letter shows any of them.
+  A closely equivalent measure of the same thing counts, named in the evidence (creatinine clearance for eGFR).
+  "Indication for" the treatment the trial tested is left out like taking it.
   Each criterion in a few words; each evidence the shortest exact quote that shows it.
 
   Respond ONLY with JSON, one [criterion, inclusion or exclusion, yes / no / unknown, evidence] list per criterion:
@@ -1143,6 +1169,8 @@ evidence_rag_trial_answer: |
   - what: one or two sentences from its passages - who was enrolled, what was compared, the main result.
   - why_fit: the inclusion criteria (what the trial required, e.g. its disease and LVEF) the letter shows the
     patient meets, with the letter's facts; not the exclusions the patient happens not to have.
+    If the letter lists the treatment the trial tested or its drug class, say so ("already on empagliflozin, the
+    class this trial tested").
   Use ONLY the passages and the letter; copy every number from them. Cite only that trial's passages, by their
   numbers. List the trials most relevant to the patient first; leave a trial out only when its passages do not
   say what it tested.
@@ -1166,12 +1194,18 @@ evidence_rag_trial_verify: |
     "supported": true only if what it says about the trial is in its passages (a faithful paraphrase is fine).
     "fits_patient": false if the letter shows the patient is outside the trial's enrolled population: a
     required criterion the letter shows is not the case (use the latest value: e.g. LVEF now 55% when the trial
-    required 35% or less), or an exclusion the patient has (e.g. a trial of people without heart disease or
-    without an indication for a statin, when the patient has heart failure or takes a statin). The patient
-    already receiving the trial's treatment does not by itself matter.
+    required 35% or less), or an exclusion the patient has (e.g. a trial of people without heart disease,
+    when the patient has heart failure). The patient
+    already receiving the trial's treatment does not matter (a patient on it is who the result is about), nor
+    does having the disease or risk factor the trial enrolled. When false, "evidence": the exact words of the
+    letter that show it (copied, the shortest quote); without such words, true.
   - For a trial said not to fit (id X1, X2, ...): "supported": true only if the letter's words really show the
     patient does not meet that criterion; a value inside the criterion's range is not a reason (e.g. "NYHA 2"
     does not contradict "NYHA class II to IV"), nor are words about something else. "fits_patient": true.
+    For "it left out patients with ...": "supported" false when the passages show those patients were enrolled
+    (e.g. "patients aged 60 or older with a risk factor were eligible").
+    Something the trial required to enter (an age, a disease, a risk factor) is never a reason, even when the
+    statement words it as something the patient "has".
   - "reason": a few words when either is false.
 
-  Respond ONLY with JSON: {{"results": [{{"id": "T1", "supported": true, "fits_patient": true, "reason": ""}}]}}
+  Respond ONLY with JSON: {{"results": [{{"id": "T1", "supported": true, "fits_patient": true, "reason": "", "evidence": ""}}]}}

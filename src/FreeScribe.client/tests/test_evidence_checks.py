@@ -245,15 +245,32 @@ def test_trial_render_and_verification():
                                     "why_fit": "Paroxysmal atrial fibrillation.", "cites": [1]}]})
     trials, _ = checks.check_trials(checks.parse_trials(reply), TRIAL_CANDIDATES, TRIAL_PASSAGES, LETTER,
                                     {1: ["LVEF 35% or less"]})
-    kept, removed = checks.apply_trial_verification(trials, json.dumps({"results": [
-        {"id": "T1", "supported": True, "fits_patient": True}]}))
-    assert len(kept) == 1 and not removed
+    kept, removed, doubtful = checks.apply_trial_verification(trials, json.dumps({"results": [
+        {"id": "T1", "supported": True, "fits_patient": True}]}), LETTER)
+    assert len(kept) == 1 and not removed and not doubtful
     md, sources = checks.render_trials(kept, TRIAL_PASSAGES)
     assert ("1. CASTLE-AF [1]\n   What: Ablation vs drugs [2].\n   Why it fits: Paroxysmal atrial fibrillation.\n"
             "   To confirm: LVEF 35% or less") in md
     assert "not a fit" not in md
     assert [s["source_type"] for s in sources] == ["study", "study"]
     assert checks.apply_trial_verification(trials, None)[0] == []
+
+
+def test_trial_not_a_fit_needs_a_letter_quote_and_is_left_to_the_doctor():
+    reply = json.dumps({"trials": [{"n": 1, "name": "CASTLE-AF", "what": "Ablation vs drugs [2].",
+                                    "why_fit": "Paroxysmal atrial fibrillation.", "cites": [1]}]})
+    trials, _ = checks.check_trials(checks.parse_trials(reply), TRIAL_CANDIDATES, TRIAL_PASSAGES, LETTER, {})
+    unquoted = json.dumps({"results": [{"id": "T1", "supported": True, "fits_patient": False,
+                                        "reason": "already on the trial drug", "evidence": "not in the letter"}]})
+    kept, _, doubtful = checks.apply_trial_verification(trials, unquoted, LETTER)
+    assert len(kept) == 1 and not doubtful
+    quote = LETTER.split(".")[0].strip()
+    quoted = json.dumps({"results": [{"id": "T1", "supported": True, "fits_patient": False,
+                                      "reason": "outside the trial", "evidence": quote}]})
+    kept, _, doubtful = checks.apply_trial_verification(trials, quoted, LETTER)
+    assert kept == [] and len(doubtful) == 1
+    md, _ = checks.render_trials([], TRIAL_PASSAGES, doubtful)
+    assert "Not decided, check by hand" in md and "may be outside the trial" in md
 
 
 def test_trial_criteria_sign_is_set_by_code():

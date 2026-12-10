@@ -670,17 +670,33 @@ def trial_statements(trials: list[dict]) -> list[dict]:
              "cites": t["cites"]} for i, t in enumerate(trials, 1)]
 
 
-def apply_trial_verification(trials: list[dict], text: str | None) -> tuple[list[dict], list[str]]:
+def apply_trial_verification(trials: list[dict], text: str | None,
+                             letter: str = "") -> tuple[list[dict], list[str], list[dict]]:
+    """(kept, removed, doubtful). A trial whose statement is not in its passages is removed. One the check
+    says the patient is outside of is not removed on the check's word: only with an exact letter quote it goes to
+    "check by hand" with that reason and quote; without one it stays (the check removed EMPEROR-Reduced for "already
+    receiving the trial medication" and SUSTAIN-6, a diabetes trial, for "patient has type II diabetes")."""
     verdicts = {str(r.get("id", "")).strip().upper(): r for r in (parse_json(text) or {}).get("results") or []
                 if isinstance(r, dict)}
-    kept, removed = [], []
+    kept, removed, doubtful = [], [], []
     for i, t in enumerate(trials, 1):
         v = verdicts.get(f"T{i}")
-        if v and v.get("supported") is True and v.get("fits_patient", True) is True:
-            kept.append(t)
+        reason = _one_line((v or {}).get("reason"))
+        if not v or v.get("supported") is not True:
+            removed.append(f"trial '{t['name'][:40]}': {reason or 'not verified'}")
+        elif v.get("fits_patient", True) is False:
+            quote = _one_line(v.get("evidence"))
+            if quote and quote_in_letter(quote, letter):
+                doubtful.append({"name": t["name"], "source": t.get("source"), "cites": t["cites"],
+                                 "note": f'may be outside the trial: {reason or "see the letter"} - the letter says '
+                                         f'"{quote}"'})
+                removed.append(f"trial '{t['name'][:40]}' to check by hand: {reason}")
+            else:
+                kept.append(t)
+                removed.append(f"(kept) unquoted not-a-fit for '{t['name'][:40]}': {reason}")
         else:
-            removed.append(f"trial '{t['name'][:40]}': {_one_line((v or {}).get('reason')) or 'not verified'}")
-    return kept, removed
+            kept.append(t)
+    return kept, removed, doubtful
 
 
 def render_trials(trials: list[dict], passages: dict[int, dict],
@@ -714,6 +730,7 @@ def render_trials(trials: list[dict], passages: dict[int, dict],
                                                           "No trial in the library could be matched to this patient.")]
     if undecided:
         parts.append("### Not decided, check by hand\n" + "\n".join(
-            f"- {x['name']}: the letter does not settle {x['condition']}{cite(x['cites'][:1])}" for x in undecided))
+            f"- {x['name']}: {x.get('note') or 'the letter does not settle ' + x['condition']}{cite(x['cites'][:1])}"
+            for x in undecided))
     sources = [source_entry(m, passages[n]) for n, m in sorted(shown.items(), key=lambda x: x[1])]
     return "\n\n".join(parts), sources
