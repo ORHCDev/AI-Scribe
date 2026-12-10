@@ -27,8 +27,26 @@ MAX_SIDECAR_SEARCH_ROUNDS = 2
 # Ceiling on the evidence text carried into the final answer prompt.
 MAX_EVIDENCE_CHARS = 24000
 
-# Ceiling on the patient letter text carried into the prompts.
-MAX_PATIENT_CONTEXT_CHARS = 8000
+# Ceiling on the whole patient context carried into the prompts, and on each
+# individual section (letter, history, measurements, vitals, labs, medications).
+MAX_PATIENT_CONTEXT_CHARS = 14000
+MAX_PATIENT_SECTION_CHARS = 4000
+
+# Patient-context measurement types, read directly from the Oscar EMR database
+# (never the vector store).
+_HISTORY_MEASUREMENT_TYPES = [
+    "PMH", "PMH1", "CARD", "CARD1", "RISK", "HPI", "HPIO", "HPIT",
+]
+_CARDIAC_MEASUREMENT_TYPES = [
+    "CATH", "CATH1", "ECHO", "ECHO1", "ECHO2", "ECHOQ",
+    "SECHO", "SECHO1", "SECHOC", "SEIND", "SES", "SLAP",
+    "ECG", "ECGe", "EST", "HOL1", "HOL2", "HOL3", "HOL4",
+    "HOLT", "HOLT1", "HOLT2",
+]
+_VITAL_MEASUREMENT_TYPES = [
+    "BP", "HR", "WT", "BMI", "BSA", "EF_B", "EGFR", "CRCL", "NAPL", "KPL",
+    "HGB", "HCT", "A1C",
+]
 
 
 DEFAULT_EVIDENCE_TOOL_PROTOCOL = """\
@@ -64,8 +82,10 @@ TOOLS ALREADY CALLED (do not repeat an identical call)
 USER QUESTION
 "{user_input}"
 
-PATIENT CONTEXT (most recent letter from the selected patient's chart, or
-"(no patient context)" when no patient is selected)
+PATIENT CONTEXT (the selected patient's most recent letter, past medical
+history and risk factors, recent cardiac measurements/investigations, vitals,
+labs and current medications, or "(no patient context)" when no patient is
+selected)
 {patient_context}
 
 HOW TO SEARCH
@@ -117,8 +137,10 @@ ANSWER STRUCTURE
 USER QUESTION
 "{user_input}"
 
-PATIENT CONTEXT (most recent letter from the selected patient's chart, or
-"(no patient context)" when no patient is selected)
+PATIENT CONTEXT (the selected patient's most recent letter, past medical
+history and risk factors, recent cardiac measurements/investigations, vitals,
+labs and current medications, or "(no patient context)" when no patient is
+selected)
 {patient_context}
 
 RETRIEVED EVIDENCE
@@ -158,8 +180,10 @@ ANSWER STRUCTURE
 USER QUESTION
 "{user_input}"
 
-PATIENT CONTEXT (most recent letter from the selected patient's chart, or
-"(no patient context)" when no patient is selected)
+PATIENT CONTEXT (the selected patient's most recent letter, past medical
+history and risk factors, recent cardiac measurements/investigations, vitals,
+labs and current medications, or "(no patient context)" when no patient is
+selected)
 {patient_context}
 
 RETRIEVED EVIDENCE
@@ -268,12 +292,10 @@ class EvidenceWorkflow(Workflow):
                 "not full-text PDFs)")
         return "\n".join(lines)
 
-    def _patient_context(self, context: WorkflowContext) -> str:
+    def _latest_letter(self, context: WorkflowContext, demo_no: str) -> str:
         """The selected patient's most recent 0letter text"""
-        demo_no = str(context.curr_demo or "").strip()
-        if not demo_no.isdigit() or context.db_conn is None or context.oscar is None:
+        if context.db_conn is None or context.oscar is None:
             return ""
-
         try:
             rows = context.db_conn.query_database(f"""
                 SELECT fdid, form_name, form_date
@@ -301,12 +323,112 @@ class EvidenceWorkflow(Workflow):
         if not text:
             return ""
 
-        if len(text) > MAX_PATIENT_CONTEXT_CHARS:
-            text = text[:MAX_PATIENT_CONTEXT_CHARS] + "\n[letter truncated]"
-        header = "Most recent letter"
+        header = ""
         if letter.get("form_date"):
-            header += f" ({letter['form_date']})"
-        return f"{header}:\n{text}"
+            header = f"Letter dated {letter['form_date']}\n"
+        return header + text
+
+    def _patient_tool_text(self, context: WorkflowContext, name: str, **args) -> str:
+        """Runs a registered patient-info tool and returns its results as text."""
+        try:
+            if name not in context.tools.keys():
+                return ""
+            tool_obj = context.tools.get(name)
+            sig = inspect.signature(tool_obj.func).parameters
+            if "db_conn" in sig:
+                if context.db_conn is None:
+                    return ""
+                args["db_conn"] = context.db_conn
+            if "oscar" in sig:
+                if context.oscar is None:
+                    return ""
+                args["oscar"] = context.oscar
+            result = tool_obj.call(**args)
+        except Exception as e:
+            logging.getLogger(__name__).warning(
+                "Patient context tool %s failed: %s", name, e)
+            return ""
+
+        if result is None:
+            return ""
+        try:
+            text = (result.results_to_text("query")
+                    if hasattr(result, "results_to_text") else str(result))
+        except Exception as e:
+            logging.getLogger(__name__).warning(
+                "Could not format results from patient context tool %s: %s",
+                name, e)
+            return ""
+
+        text = (text or "").strip()
+        if text in ("", "No records found."):
+            return ""
+        return text
+
+    def _patient_context(self, context: WorkflowContext) -> str:
+        """The selected patient's chart context for the answer prompts."""
+        demo_no = str(context.curr_demo or "").strip()
+        if not demo_no.isdigit():
+            return ""
+        if context.db_conn is None:
+            return ""
+
+        sections: list[tuple[str, str]] = []
+
+        letter = self._latest_letter(context, demo_no)
+        if letter:
+            sections.append(("Most recent letter", letter))
+
+        # Past medical history, cardiac history and risk factors
+        history = self._patient_tool_text(
+            context, "get_measurement_history", demo_no=demo_no,
+            test_names=_HISTORY_MEASUREMENT_TYPES)
+        if history:
+            sections.append(
+                ("Past medical history, cardiac history and risk factors",
+                 history))
+
+        # Recent cardiac measurements / investigations
+        measurements = self._patient_tool_text(
+            context, "get_measurement_history", demo_no=demo_no,
+            test_names=_CARDIAC_MEASUREMENT_TYPES)
+        if measurements:
+            sections.append(
+                ("Recent cardiac measurements and investigations", measurements))
+
+        vitals = self._patient_tool_text(
+            context, "get_patient_vitals", demo_no=demo_no,
+            relevant_vitals=_VITAL_MEASUREMENT_TYPES)
+        if vitals:
+            sections.append(("Latest vitals", vitals))
+
+        labs = self._patient_tool_text(
+            context, "get_recent_lab_results", demo_no=demo_no)
+        if labs:
+            sections.append(("Recent lab results", labs))
+
+        meds = self._patient_tool_text(
+            context, "get_current_medications", demo_no=demo_no)
+        if meds:
+            sections.append(("Current medications", meds))
+
+        if not sections:
+            return ""
+
+        blocks = []
+        for header, text in sections:
+            text = text.strip()
+            if not text:
+                continue
+            if len(text) > MAX_PATIENT_SECTION_CHARS:
+                text = text[:MAX_PATIENT_SECTION_CHARS] + "\n[...truncated]"
+            blocks.append(f"{header}:\n{text}")
+
+        combined = "\n\n".join(blocks)
+        if len(combined) > MAX_PATIENT_CONTEXT_CHARS:
+            combined = (combined[:MAX_PATIENT_CONTEXT_CHARS]
+                        + "\n[patient context truncated]")
+        return combined
 
     def _parse_tool_calls(self, response: str) -> list[dict] | None:
         """Parses the LLM's JSON array of tool calls; None when unparseable."""
@@ -405,7 +527,9 @@ class EvidenceWorkflow(Workflow):
         Workflow
         --------
         1. Resolve ambiguous input using recent conversation history.
-        2. Pull the selected patient's latest 0letter, when a patient is selected.
+        2. Pull the selected patient's chart context (latest letter, medical
+           history, measurements, vitals, labs, medications) when a patient is
+           selected.
         3. Pick the library: the curated sidecar records when the setting is
            on (guidance when there is no usable sidecar file), the parsed
            PDFs otherwise (guidance when none are indexed).
@@ -424,7 +548,7 @@ class EvidenceWorkflow(Workflow):
 
         resolved_input = self._resolve_query(user_input, context)
 
-        # Selected patient's latest letter, so recommendations fit this patient.
+        # Selected patient's chart context, so recommendations fit this patient.
         patient_context = self._patient_context(context)
 
         # The evidence folder configured in config.yaml (Evidence.directory),
