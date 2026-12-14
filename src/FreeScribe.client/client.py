@@ -3559,7 +3559,7 @@ def chatbot_send_message(text=None, workflow=None, on_result=None, user_label="U
 
             metadata = result.metadata or {}
             summary = metadata.get("evidence_summary")
-            if workflow_type in ("evidence_search", "evidence_rag") and summary:
+            if workflow_type in ("evidence_search", "evidence_rag", "complete_workflow") and summary:
                 dropdown = EvidenceSummaryDropdown(
                     chat_log_display.scrolled_text,
                     summary,
@@ -3571,7 +3571,7 @@ def chatbot_send_message(text=None, workflow=None, on_result=None, user_label="U
             # After an evidence search on a patient, offer to save the full answer to the
             # OAoutputHG eForm (fid 206) for the patient it was run for.
             evidence_demo = metadata.get("evidence_demo_no") or chatbot.curr_demo
-            if workflow_type in ("evidence_search", "evidence_rag") and evidence_demo:
+            if workflow_type in ("evidence_search", "evidence_rag", "complete_workflow") and evidence_demo:
                 chat_log_display.set_add_to_oscar_callback(
                     lambda demo=evidence_demo, answer=resp: add_evidence_to_oscar(demo, answer))
             else:

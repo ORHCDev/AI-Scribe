@@ -6,6 +6,11 @@ The LLM iteratively calls the evidence tools (list studies, keyword search,
 read passages, read sections), reviews what comes back, and refines its
 searches until it has enough evidence to answer, at which point a final
 prompt synthesizes an evidence-based recommendation with citations.
+
+The same class also registers the manually selected "Complete Workflow", which
+uses the selected patient's whole chart (letter, history, measurements,
+vitals, labs and medications) as context. The regular evidence search (also
+reachable from Auto mode) keeps the faster letter-only context.
 """
 
 import inspect
@@ -27,10 +32,21 @@ MAX_SIDECAR_SEARCH_ROUNDS = 2
 # Ceiling on the evidence text carried into the final answer prompt.
 MAX_EVIDENCE_CHARS = 24000
 
-# Ceiling on the whole patient context carried into the prompts, and on each
-# individual section (letter, history, measurements, vitals, labs, medications).
-MAX_PATIENT_CONTEXT_CHARS = 14000
+# Ceiling on the letter text carried into the regular prompts.
+MAX_PATIENT_CONTEXT_CHARS = 8000
+
+# Ceiling on the whole chart carried into the Complete Workflow prompts, and on
+# each individual section (letter, history, measurements, vitals, labs, meds).
+MAX_COMPLETE_PATIENT_CONTEXT_CHARS = 14000
 MAX_PATIENT_SECTION_CHARS = 4000
+
+# The chart scope described in the prompts for each context mode.
+_PATIENT_CONTEXT_LETTER = (
+    "most recent letter from the selected patient's chart")
+_PATIENT_CONTEXT_COMPLETE = (
+    "the selected patient's most recent letter, past medical history and risk "
+    "factors, recent cardiac measurements/investigations, vitals, labs and "
+    "current medications")
 
 # Patient-context measurement types, read directly from the Oscar EMR database
 # (never the vector store).
@@ -82,10 +98,8 @@ TOOLS ALREADY CALLED (do not repeat an identical call)
 USER QUESTION
 "{user_input}"
 
-PATIENT CONTEXT (the selected patient's most recent letter, past medical
-history and risk factors, recent cardiac measurements/investigations, vitals,
-labs and current medications, or "(no patient context)" when no patient is
-selected)
+PATIENT CONTEXT ({patient_context_scope}, or "(no patient context)" when no
+patient is selected)
 {patient_context}
 
 HOW TO SEARCH
@@ -137,10 +151,8 @@ ANSWER STRUCTURE
 USER QUESTION
 "{user_input}"
 
-PATIENT CONTEXT (the selected patient's most recent letter, past medical
-history and risk factors, recent cardiac measurements/investigations, vitals,
-labs and current medications, or "(no patient context)" when no patient is
-selected)
+PATIENT CONTEXT ({patient_context_scope}, or "(no patient context)" when no
+patient is selected)
 {patient_context}
 
 RETRIEVED EVIDENCE
@@ -180,10 +192,8 @@ ANSWER STRUCTURE
 USER QUESTION
 "{user_input}"
 
-PATIENT CONTEXT (the selected patient's most recent letter, past medical
-history and risk factors, recent cardiac measurements/investigations, vitals,
-labs and current medications, or "(no patient context)" when no patient is
-selected)
+PATIENT CONTEXT ({patient_context_scope}, or "(no patient context)" when no
+patient is selected)
 {patient_context}
 
 RETRIEVED EVIDENCE
@@ -223,23 +233,42 @@ def _format_study(study) -> str:
 
 
 @workflow(
+    name="complete_workflow",
+    description=(
+        "Complete evidence search: the evidence_search answer with the selected "
+        "patient's whole chart (letter, medical history, cardiac measurements, "
+        "vitals, labs and medications) as context. Slower; only used when the "
+        "user picks it by hand."
+    ),
+    keywords=[],
+    manual_only=True,
+    full_patient_context=True,
+)
+@workflow(
     name="evidence_search",
     description=(
-        "Medical evidence and recommendation questions answered from the local library "
-        "of randomized controlled trial (RCT) study PDFs and clinical guidelines, e.g. "
-        "'what is the evidence for drug X in condition Y', 'what do the trials show "
-        "about...', 'which treatment does the evidence support', effect sizes, outcomes, "
-        "or comparisons between treatments. Use for evidence-based recommendations and "
-        "trial results — NOT for patient-specific chart data or patient documents."
+        "Clinical evidence, guideline and treatment recommendation questions answered "
+        "from the local library of randomized controlled trial (RCT) study PDFs and "
+        "clinical guidelines, e.g. 'what is the evidence for drug X in condition Y', "
+        "'what do the trials show about...', 'which treatment does the evidence "
+        "support', effect sizes, outcomes, or comparisons between treatments. Also for "
+        "patient-specific recommendation questions such as 'what should we recommend' "
+        "or 'what are the next steps for this patient', which it answers using the "
+        "selected patient's chart as context. NOT for retrieving the patient's own "
+        "documents, notes or chart facts."
     ),
     keywords=[
         "evidence", "rct", "randomized", "randomised", "controlled trial",
         "trial", "trials", "clinical trial", "efficacy", "effectiveness",
         "recommendation", "recommendations", "guideline", "guidelines",
         "literature", "meta-analysis", "outcome", "hazard ratio",
+        "treatment", "management", "next steps",
     ],
 )
 class EvidenceWorkflow(Workflow):
+    def __init__(self, full_patient_context: bool = False):
+        self.full_patient_context = full_patient_context
+
     def _resolve_query(self, user_input: str, context: WorkflowContext) -> str:
         """Rewrites follow-up questions into standalone ones using history."""
         if not context.conversation_history or not context.memory_needed:
@@ -326,6 +355,11 @@ class EvidenceWorkflow(Workflow):
         header = ""
         if letter.get("form_date"):
             header = f"Letter dated {letter['form_date']}\n"
+        logging.getLogger(__name__).info(
+            "Pulled the patient's latest 0letter (fdid=%s, date=%s, %d chars)",
+            letter.get("fdid"), letter.get("form_date"), len(text))
+        print(f"[Evidence] pulled 0letter (fdid={letter.get('fdid')}, "
+              f"{len(text)} chars)")
         return header + text
 
     def _patient_tool_text(self, context: WorkflowContext, name: str, **args) -> str:
@@ -366,16 +400,35 @@ class EvidenceWorkflow(Workflow):
         return text
 
     def _patient_context(self, context: WorkflowContext) -> str:
-        """The selected patient's chart context for the answer prompts."""
+        """The selected patient's chart context for the answer prompts.
+
+        The regular evidence search only reads the most recent letter (fast).
+        The Complete Workflow (``full_patient_context``) adds medical history,
+        cardiac measurements, vitals, labs and medications.
+        """
         demo_no = str(context.curr_demo or "").strip()
         if not demo_no.isdigit():
             return ""
         if context.db_conn is None:
             return ""
 
+        letter = self._latest_letter(context, demo_no)
+
+        if not self.full_patient_context:
+            if not letter:
+                return ""
+            if len(letter) > MAX_PATIENT_CONTEXT_CHARS:
+                letter = (letter[:MAX_PATIENT_CONTEXT_CHARS]
+                          + "\n[letter truncated]")
+            logging.getLogger(__name__).info(
+                "Pulled patient context from the latest 0letter (%d chars)",
+                len(letter))
+            print(f"[Evidence] patient context pulled from 0letter "
+                  f"({len(letter)} chars)")
+            return f"Most recent letter:\n{letter}"
+
         sections: list[tuple[str, str]] = []
 
-        letter = self._latest_letter(context, demo_no)
         if letter:
             sections.append(("Most recent letter", letter))
 
@@ -415,6 +468,12 @@ class EvidenceWorkflow(Workflow):
         if not sections:
             return ""
 
+        logging.getLogger(__name__).info(
+            "Pulled full patient context (%d section(s): %s)",
+            len(sections), ", ".join(header for header, _ in sections))
+        print(f"[Evidence] full patient context pulled ({len(sections)} "
+              f"section(s): {', '.join(header for header, _ in sections)})")
+
         blocks = []
         for header, text in sections:
             text = text.strip()
@@ -425,8 +484,8 @@ class EvidenceWorkflow(Workflow):
             blocks.append(f"{header}:\n{text}")
 
         combined = "\n\n".join(blocks)
-        if len(combined) > MAX_PATIENT_CONTEXT_CHARS:
-            combined = (combined[:MAX_PATIENT_CONTEXT_CHARS]
+        if len(combined) > MAX_COMPLETE_PATIENT_CONTEXT_CHARS:
+            combined = (combined[:MAX_COMPLETE_PATIENT_CONTEXT_CHARS]
                         + "\n[patient context truncated]")
         return combined
 
@@ -527,9 +586,9 @@ class EvidenceWorkflow(Workflow):
         Workflow
         --------
         1. Resolve ambiguous input using recent conversation history.
-        2. Pull the selected patient's chart context (latest letter, medical
-           history, measurements, vitals, labs, medications) when a patient is
-           selected.
+        2. Pull the selected patient's chart context: the latest letter for the
+           regular evidence search, or the whole chart (history, measurements,
+           vitals, labs, medications) in the Complete Workflow.
         3. Pick the library: the curated sidecar records when the setting is
            on (guidance when there is no usable sidecar file), the parsed
            PDFs otherwise (guidance when none are indexed).
@@ -617,6 +676,10 @@ class EvidenceWorkflow(Workflow):
         tools_tried: list[str] = []
         called: set[str] = set()
 
+        patient_context_scope = (
+            _PATIENT_CONTEXT_COMPLETE if self.full_patient_context
+            else _PATIENT_CONTEXT_LETTER)
+
         for round_no in range(1, max_rounds + 1):
             search_prompt = (context.prompts.get("evidence_search_prompt")
                              or DEFAULT_EVIDENCE_SEARCH_PROMPT).format(
@@ -625,6 +688,7 @@ class EvidenceWorkflow(Workflow):
                 history="\n".join(tools_tried) or "None",
                 user_input=resolved_input,
                 patient_context=patient_context or "(no patient context)",
+                patient_context_scope=patient_context_scope,
                 tool_protocol=(context.prompts.get("evidence_tool_protocol")
                                or DEFAULT_EVIDENCE_TOOL_PROTOCOL),
             )
@@ -673,6 +737,7 @@ class EvidenceWorkflow(Workflow):
                                or DEFAULT_EVIDENCE_SIDECAR_PROMPT).format(
                 user_input=convo_history,
                 patient_context=patient_context or "(no patient context)",
+                patient_context_scope=patient_context_scope,
                 context=evidence_text,
             )
         else:
@@ -680,6 +745,7 @@ class EvidenceWorkflow(Workflow):
                                or DEFAULT_EVIDENCE_FOLLOWUP).format(
                 user_input=convo_history,
                 patient_context=patient_context or "(no patient context)",
+                patient_context_scope=patient_context_scope,
                 context=evidence_text,
             )
         logging.getLogger(__name__).info(

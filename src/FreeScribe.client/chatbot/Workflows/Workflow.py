@@ -1,6 +1,6 @@
 import json
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -27,6 +27,8 @@ class WorkflowEntry:
     description: str
     keywords: list[str]
     workflow_class: type
+    manual_only: bool = False
+    init_kwargs: dict = field(default_factory=dict)
 
 @dataclass
 class WorkflowResult:
@@ -45,13 +47,16 @@ class WorkflowRegistry:
     _registry: dict[str, WorkflowEntry] = {}
 
     @classmethod
-    def register(cls, name: str, description: str, keywords: list[str]):
+    def register(cls, name: str, description: str, keywords: list[str],
+                 manual_only: bool = False, **init_kwargs):
         def decorator(workflow_cls: type[Workflow]):
             cls._registry[name] = WorkflowEntry(
                 name=name,
                 description=description,
                 keywords=keywords,
-                workflow_class=workflow_cls
+                workflow_class=workflow_cls,
+                manual_only=manual_only,
+                init_kwargs=dict(init_kwargs),
             )
             return workflow_cls
         return decorator
@@ -60,7 +65,8 @@ class WorkflowRegistry:
     def instantiate(cls, name: str) -> Workflow:
         if name not in cls._registry:
             raise KeyError(f"Workflow '{name}' not registered. Available: {list(cls._registry.keys())}")
-        return cls._registry[name].workflow_class()
+        entry = cls._registry[name]
+        return entry.workflow_class(**entry.init_kwargs)
 
     @classmethod
     def instantiate_all(cls) -> dict[str, Workflow]:
@@ -71,6 +77,7 @@ class WorkflowRegistry:
         desc_str = "\n".join(
             f"{entry.name}: {entry.description} | Keywords: {', '.join(entry.keywords)}"
             for entry in cls._registry.values()
+            if not entry.manual_only
         )
         history_str = "\n".join(context.conversation_history) if (context.conversation_history and context.memory_needed) else "None"
         prompt = context.prompts.get("workflow_prompt").format(
@@ -83,8 +90,14 @@ class WorkflowRegistry:
         result = result.replace("```json", "").replace("```", "").replace("**JSON only**", "").strip()
         result_json = json.loads(result)
         workflow_type = result_json.get("workflow", "oscar_search").lower()
-        return workflow_type if workflow_type in cls._registry else "oscar_search"
+        entry = cls._registry.get(workflow_type)
+        if entry is None or entry.manual_only:
+            return "oscar_search"
+        return workflow_type
 
 
-def workflow(name: str, description: str, keywords: list[str]):
-    return WorkflowRegistry.register(name=name, description=description, keywords=keywords)
+def workflow(name: str, description: str, keywords: list[str],
+             manual_only: bool = False, **init_kwargs):
+    return WorkflowRegistry.register(
+        name=name, description=description, keywords=keywords,
+        manual_only=manual_only, **init_kwargs)

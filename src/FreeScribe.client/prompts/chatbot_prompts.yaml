@@ -444,10 +444,8 @@ evidence_search_prompt: |
   USER QUESTION
   "{user_input}"
 
-  PATIENT CONTEXT (the selected patient's most recent letter, past medical
-  history and risk factors, recent cardiac measurements/investigations, vitals,
-  labs and current medications, or "(no patient context)" when no patient is
-  selected)
+  PATIENT CONTEXT ({patient_context_scope}, or "(no patient context)" when no
+  patient is selected)
   {patient_context}
 
   HOW TO SEARCH
@@ -498,10 +496,8 @@ evidence_followup: |
   USER QUESTION
   "{user_input}"
 
-  PATIENT CONTEXT (the selected patient's most recent letter, past medical
-  history and risk factors, recent cardiac measurements/investigations, vitals,
-  labs and current medications, or "(no patient context)" when no patient is
-  selected)
+  PATIENT CONTEXT ({patient_context_scope}, or "(no patient context)" when no
+  patient is selected)
   {patient_context}
 
   RETRIEVED EVIDENCE
@@ -559,10 +555,8 @@ evidence_sidecar_prompt: |
   USER QUESTION
   "{user_input}"
 
-  PATIENT CONTEXT (the selected patient's most recent letter, past medical
-  history and risk factors, recent cardiac measurements/investigations, vitals,
-  labs and current medications, or "(no patient context)" when no patient is
-  selected)
+  PATIENT CONTEXT ({patient_context_scope}, or "(no patient context)" when no
+  patient is selected)
   {patient_context}
 
   RETRIEVED EVIDENCE
@@ -767,6 +761,11 @@ workflow_prompt: |
   Use the conversation history to inform your decision on the workflow to choose based on context.
   If the user explicitly states an existing workflow to use, then directly respond with it.
 
+  ROUTING HINTS:
+  - Choose evidence_search for questions asking for recommendations, guidelines, evidence, trials, or what to do next, even when a specific patient is mentioned.
+  - Choose rag_search only when the user asks about the contents of the patient's own documents (reports, notes, referrals, discharge summaries).
+  - Choose oscar_search for structured chart data (measurements, labs, vitals, medications, appointments).
+
   AVAILABLE WORKFLOWS:
   {workflow_descriptions}
 
@@ -945,7 +944,7 @@ evidence_rag_queries: |
   USER QUESTION
   "{user_input}"
 
-  PATIENT CONTEXT (the selected patient's most recent letter, past medical history and risk factors, recent cardiac measurements/investigations, vitals, labs and current medications, or "(no patient context)")
+  PATIENT CONTEXT (most recent letter from the selected patient's chart, or "(no patient context)")
   {patient_context}
 
   Write short search queries (5 to 15 words each) that would find the guideline recommendations and
