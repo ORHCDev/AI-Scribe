@@ -854,8 +854,8 @@ def send_and_receive():
     if selected_prompt.get() == EBM_PROMPT:
         generate_ebm_action_plan()
         return
-    if selected_prompt.get() == compare_plan.COMPARE_PROMPT:
-        generate_compare_plans()
+    if selected_prompt.get() in (compare_plan.COMPARE_PROMPT, compare_plan.COMPLETE_COMPARE_PROMPT):
+        generate_compare_plans(selected_prompt.get())
         return
     if selected_prompt.get() == REFERRAL_REQUISITION_PROMPT:
         display_text(f"\"{REFERRAL_REQUISITION_PROMPT}\" does not generate a note: open the patient's encounter "
@@ -2248,12 +2248,12 @@ COMPARE_POLL_MS = 500
 COMPARE_WAIT_MS = 5 * 60 * 1000
 
 
-def generate_compare_plans():
+def generate_compare_plans(prompt: str = compare_plan.COMPARE_PROMPT):
     checked = _ebm_checks()
     if checked is None:
         return
     demo_no, _fid = checked
-    state = compare_plan.new_state(demo_no)
+    state = compare_plan.new_state(demo_no, prompt)
     _compare_state.clear()
     _compare_state.update(state)
     tag = compare_plan.PREFIX
@@ -2261,7 +2261,7 @@ def generate_compare_plans():
     def show_plan_b():
         # Plan B's status/plan at the bottom of the result box ([EBM] lines: never saved with plan A),
         # only while this compare run is the one on screen
-        if selected_prompt.get() != compare_plan.COMPARE_PROMPT or _compare_state.get("demo_no") != state["demo_no"]:
+        if selected_prompt.get() != state["prompt"] or _compare_state.get("run") is not state["run"]:
             return
         box = response_display.scrolled_text
         text = compare_plan.with_plan_b(box.get("1.0", tk.END), compare_plan.plan_b_lines(_compare_state))
@@ -2270,17 +2270,17 @@ def generate_compare_plans():
         box.insert(tk.END, f"{text}\n")
 
     def failed(reason):
-        if _compare_state.get("demo_no") == state["demo_no"]:
+        if _compare_state.get("run") is state["run"]:
             _compare_state.update(status=compare_plan.FAILED, reason=reason)
             show_plan_b()
         print(f"{tag} plan B not made: {reason}")
 
     def got_answer(workflow_type, result, error):
-        if _compare_state.get("demo_no") != state["demo_no"] or _compare_state.get("status") != compare_plan.RUNNING:
+        if _compare_state.get("run") is not state["run"] or _compare_state.get("status") != compare_plan.RUNNING:
             return  # a newer compare run started
         if error is not None:
             return failed(f"the chatbot failed ({type(error).__name__})")
-        plan_b, reason = compare_plan.plan_b_from_result(workflow_type, result, demo_no)
+        plan_b, reason = compare_plan.plan_b_from_result(workflow_type, result, demo_no, state["workflow"])
         if not plan_b:
             return failed(reason)
         _compare_state.update(status=compare_plan.READY, plan_b=plan_b)
@@ -2289,17 +2289,17 @@ def generate_compare_plans():
         print(f"{tag} plan B ready ({compare_plan.length_label(plan_b)}); click Populate to choose A or B")
 
     def ask_evidence(waited=0):
-        if _compare_state.get("demo_no") != state["demo_no"]:
+        if _compare_state.get("run") is not state["run"]:
             return  # a newer compare run started
         if response_display.scrolled_text.get("1.0", tk.END) == plan_a_running and waited < COMPARE_WAIT_MS:
             root.after(COMPARE_POLL_MS, ask_evidence, waited + COMPARE_POLL_MS)
             return
         if waited >= COMPARE_WAIT_MS:
             return failed("the EBM plan took too long, so the evidence question was not asked")
-        print(f"{tag} demographic {demo_no}: asking the evidence chatbot for plan B")
+        print(f"{tag} demographic {demo_no}: asking the {state['workflow'].replace('_', ' ')} chatbot for plan B")
         show_plan_b()
-        if not chatbot_send_message(text=compare_plan.QUESTION, workflow=compare_plan.EVIDENCE_WORKFLOW,
-                                    on_result=got_answer, user_label=f"USER [{compare_plan.COMPARE_PROMPT}, auto]"):
+        if not chatbot_send_message(text=compare_plan.QUESTION, workflow=state["workflow"],
+                                    on_result=got_answer, user_label=f"USER [{state['prompt']}, auto]"):
             failed("the chatbot is still answering another question; click Generate Note again when it is done")
 
     # Plan A: the EBM prompt, unchanged. Its "running" text stays in the result box until A is shown.
@@ -2313,10 +2313,11 @@ def save_compare_choice():
     if checked is None:
         return
     demo_no, _fid = checked
+    title = selected_prompt.get() or _compare_state.get("prompt") or compare_plan.COMPARE_PROMPT
     plan_a, note_a = compare_plan.plan_a_text(response_display.scrolled_text.get("1.0", tk.END))
     plan_b, note_b = compare_plan.plan_b_text(_compare_state, demo_no)
     if not plan_a and not plan_b:
-        messagebox.showwarning(compare_plan.COMPARE_PROMPT, f"No action plan to save.\n\nA: {note_a}\nB: {note_b}")
+        messagebox.showwarning(title, f"No action plan to save.\n\nA: {note_a}\nB: {note_b}")
         return
 
     def choose(choice, plan):
@@ -2327,7 +2328,8 @@ def save_compare_choice():
         display_text(plan)
         save_ebm_action_plan()
 
-    ComparePlanWindow(root, plan_a, plan_b, choose, note_a=note_a, note_b=note_b, on_save_both=save_compare_both)
+    ComparePlanWindow(root, plan_a, plan_b, choose, note_a=note_a, note_b=note_b,
+                      on_save_both=save_compare_both, title=title)
 
 
 def save_compare_both(plan_a, plan_b):
@@ -3086,7 +3088,7 @@ def upload_consult_by_type(upload_type, overwrite):
                                                  "there is nothing to populate.")
         return
     if selected_prompt.get() == EBM_PROMPT: save_ebm_action_plan()
-    elif selected_prompt.get() == compare_plan.COMPARE_PROMPT: save_compare_choice()
+    elif selected_prompt.get() in (compare_plan.COMPARE_PROMPT, compare_plan.COMPLETE_COMPARE_PROMPT): save_compare_choice()
     elif selected_prompt.get() == REFERRAL_REQUISITION_PROMPT: referral_requisition_from_chart()
     elif selected_prompt.get() == REFERRAL_REQUISITION_INPUT_PROMPT: referral_requisition_from_chart(from_input=True)
     elif upload_type == "consult": upload_consult()
@@ -3338,7 +3340,8 @@ values = ["Auto", "None", "Scribe"] + ai_prompts.list_prompts() + ["Consult Comp
                                                                    REFERRAL_REQUISITION_INPUT_PROMPT,
                                                                    EBM_PROMPT,
                                                                    ECG_ANALYSIS_PROMPT,
-                                                                   compare_plan.COMPARE_PROMPT]
+                                                                   compare_plan.COMPARE_PROMPT,
+                                                                   compare_plan.COMPLETE_COMPARE_PROMPT]
 prompt_dropdown = ttk.Combobox(
     scribe_frame, textvariable=selected_prompt, values=values, state="readonly",
 )

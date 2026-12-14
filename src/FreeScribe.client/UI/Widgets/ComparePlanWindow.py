@@ -13,9 +13,9 @@ from utils import compare_plan
 
 class ComparePlanWindow(tk.Toplevel):
     def __init__(self, parent, plan_a: str, plan_b: str, on_choose, note_a: str = "", note_b: str = "",
-                 on_save_both=None):
+                 on_save_both=None, title: str | None = None):
         super().__init__(parent)
-        self.title(compare_plan.COMPARE_PROMPT)
+        self.title(title or compare_plan.COMPARE_PROMPT)
         self.transient(parent)
         self.on_choose = on_choose
         self.on_save_both = on_save_both

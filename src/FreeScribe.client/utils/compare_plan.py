@@ -4,6 +4,8 @@
 Plan A is the EBM prompt's action plan (the EBM form rules), made by the EBM prompt's own code, unchanged.
 Plan B is the evidence chatbot's 255-character summary (EvidenceWorkflow's metadata["evidence_summary"])
 of its answer to QUESTION, asked in the chat window so the question and the full answer stay there.
+"Complete Compare Action Plan" is the same, but asks plan B with the "Complete Workflow"
+(complete_workflow: evidence search plus the patient's whole chart as context).
 Populate opens a window with both plans; the chosen one (edited or not) is saved to APLAN the same way
 the EBM prompt saves its plan.
 """
@@ -11,25 +13,37 @@ the EBM prompt saves its plan.
 from utils import ebm
 
 COMPARE_PROMPT = "Compare Action Plan"
+COMPLETE_COMPARE_PROMPT = "Complete Compare Action Plan"
 QUESTION = "What are the recommended next management steps for this patient?"
 EVIDENCE_WORKFLOW = "evidence_search"
+COMPLETE_WORKFLOW = "complete_workflow"
 PREFIX = "[Compare]"
 
 # Plan B states
 RUNNING, READY, FAILED = "running", "ready", "failed"
 
+WORKFLOW_LABELS = {EVIDENCE_WORKFLOW: "evidence search", COMPLETE_WORKFLOW: "complete workflow"}
 
-def new_state(demo_no) -> dict:
+
+def workflow_for_prompt(prompt: str) -> str:
+    """The chatbot workflow a compare prompt asks plan B with."""
+    return COMPLETE_WORKFLOW if prompt == COMPLETE_COMPARE_PROMPT else EVIDENCE_WORKFLOW
+
+
+def new_state(demo_no, prompt: str = COMPARE_PROMPT) -> dict:
     """Plan B for a new compare run on this patient: not ready yet."""
-    return {"demo_no": str(demo_no), "status": RUNNING, "plan_b": "", "reason": ""}
+    return {"demo_no": str(demo_no), "prompt": prompt, "workflow": workflow_for_prompt(prompt),
+            "run": object(), "status": RUNNING, "plan_b": "", "reason": ""}
 
 
-def plan_b_from_result(workflow_type, result, demo_no) -> tuple[str, str]:
+def plan_b_from_result(workflow_type, result, demo_no,
+                       expected_workflow: str = EVIDENCE_WORKFLOW) -> tuple[str, str]:
     """(plan B, "") from the chatbot's answer, or ("", why there is none)."""
     if result is None:
         return "", "the chatbot gave no answer"
-    if workflow_type != EVIDENCE_WORKFLOW:
-        return "", f"the chatbot answered with {workflow_type or 'no workflow'} instead of evidence search"
+    if workflow_type != expected_workflow:
+        label = WORKFLOW_LABELS.get(expected_workflow, expected_workflow)
+        return "", f"the chatbot answered with {workflow_type or 'no workflow'} instead of {label}"
     metadata = getattr(result, "metadata", None) or {}
     summary = " ".join(str(metadata.get("evidence_summary") or "").split())
     if not summary:
