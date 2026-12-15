@@ -55,10 +55,6 @@ def test_a_check_line_without_its_prefix_is_saved():
     assert ebm.plan_from_result_box(f"{ebm.STATUS_PREFIX} Running the EBM rules...") == ""
 
 
-def test_latest_aplan_query_needs_a_number():
-    assert "demographicNo = 42" in ebm.latest_aplan_query("42") and "'APLAN'" in ebm.latest_aplan_query(42)
-
-
 def test_default_prompts_yaml_has_the_same_ebm_prompt():
     data = yaml.safe_load((Path(__file__).resolve().parents[1] / "prompts" / "default_prompts.yaml").read_text("utf-8"))
     assert {k: v.strip() for k, v in data["EBM"]["Sections"].items()} == \

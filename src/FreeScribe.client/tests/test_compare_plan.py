@@ -111,8 +111,52 @@ def test_saved_check():
     assert not compare_plan.saved_check(old, {"id": 3, "dataField": "something else"}, "Add ezetimibe")[0]
 
 
-def test_save_both_script_waits_longer_than_the_ebm_script():
-    js = compare_plan.save_both_js()
-    assert f"}}, {compare_plan.SAVE_WAIT_MS});" in js and "}, 60000);" not in js
-    assert compare_plan.SAVE_SCRIPT_TIMEOUT_S * 1000 > compare_plan.SAVE_WAIT_MS
-    assert "}, 60000);" in ebm.EBM_FRAME_JS  # the EBM prompt's own save is unchanged
+def test_save_scripts_return_after_the_click_without_waiting_for_a_reload():
+    for js in (ebm.EBM_FRAME_JS, compare_plan.save_both_js()):
+        click = js.index("submit.click();")
+        assert "finish({submitted: true}, true);" in js[click:]   # returns right away, keeps the frame
+        assert "finish({saved: false})" not in js and "finish({saved: true})" not in js
+
+
+def test_saved_check_ignores_characters_a_latin1_database_replaces():
+    plan = "Target LDL ≤ 1.8 → add ezetimibe 10 mg"
+    assert compare_plan.saved_check(None, {"id": 2, "dataField": "Target LDL ? 1.8 ? add ezetimibe 10 mg"}, plan)[0]
+    assert not compare_plan.saved_check(None, {"id": 2, "dataField": "Target LDL ? 2.6 ? add ezetimibe 10 mg"}, plan)[0]
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def sleep(self, s):
+        self.t += s
+
+    def now(self):
+        return self.t
+
+
+def test_wait_until_saved_reads_until_the_new_measurement_is_there():
+    old, clock = {"id": 1, "dataField": "old plan"}, _Clock()
+    reads = iter([old, old, {"id": 2, "dataField": "Add ezetimibe 10 mg"}])
+    ok, note = compare_plan.wait_until_saved(lambda: next(reads), old, "Add ezetimibe 10 mg", clock.sleep, clock.now)
+    assert ok is True and clock.t == 2 * compare_plan.SAVE_POLL_INTERVAL_S
+
+
+def test_wait_until_saved_gives_up_after_the_limit():
+    old, clock = {"id": 1, "dataField": "old plan"}, _Clock()
+    ok, note = compare_plan.wait_until_saved(lambda: old, old, "Add ezetimibe", clock.sleep, clock.now)
+    assert ok is False and note == "no new measurement in the database"
+    assert compare_plan.SAVE_POLL_MAX_S <= clock.t < compare_plan.SAVE_POLL_MAX_S + compare_plan.SAVE_POLL_INTERVAL_S
+
+
+def test_wait_until_saved_stops_at_a_new_measurement_with_other_text():
+    old, clock = {"id": 1, "dataField": "old plan"}, _Clock()
+    ok, note = compare_plan.wait_until_saved(lambda: {"id": 3, "dataField": "other"}, old, "Add ezetimibe",
+                                             clock.sleep, clock.now)
+    assert ok is False and "does not match" in note and clock.t == 0
+
+
+def test_wait_until_saved_unknown_when_the_database_fails():
+    def fail():
+        raise RuntimeError("down")
+    assert compare_plan.wait_until_saved(fail, None, "x", _Clock().sleep, _Clock().now)[0] is None

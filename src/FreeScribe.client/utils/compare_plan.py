@@ -10,6 +10,8 @@ Populate opens a window with both plans; the chosen one (edited or not) is saved
 the EBM prompt saves its plan.
 """
 
+import time
+
 from utils import ebm
 
 COMPARE_PROMPT = "Compare Action Plan"
@@ -106,7 +108,7 @@ APLANB_TYPE = "APLANB"
 APLANB_FIELD = f"m${APLANB_TYPE}#value"
 
 _JS_ARGS = "var url = arguments[0], mode = arguments[1], plan = arguments[2], skip = arguments[3];"
-_JS_SUBMIT = "    submit.click();\n    setTimeout(function () { if (loads < 2) { finish({saved: false}); } }, 60000);"
+_JS_SUBMIT = "    submit.click();\n"
 _JS_ADD_B = """    if (planB) {
         var form = submit.form || ap.form || d.forms[0];
         var extra = d.createElement("textarea");
@@ -118,22 +120,23 @@ _JS_ADD_B = """    if (planB) {
 """
 
 
-# Oscar has taken about 85 s to save this form, more than the EBM script's 60 s; the copy waits a little longer.
-# The save is judged by the database afterwards either way (SAVE_SCRIPT_TIMEOUT_S is Selenium's limit for the
-# whole script: loading the form, the billing history and the save).
-SAVE_WAIT_MS = 90000
-SAVE_SCRIPT_TIMEOUT_S = 150
+# Selenium's limit for the form script (loading the form and the billing history, then the submit click; the
+# script does not wait for the save).
+SAVE_SCRIPT_TIMEOUT_S = 90
+# After the submit, the database is read every SAVE_POLL_INTERVAL_S until the new measurement is there, at most
+# SAVE_POLL_MAX_S (Oscar has taken about 85 s to save this form).
+SAVE_POLL_INTERVAL_S = 3
+SAVE_POLL_MAX_S = 120
 
 
 def save_both_js() -> str | None:
-    """ebm.EBM_FRAME_JS that also submits plan B (its 5th argument) as APLANB and waits SAVE_WAIT_MS for the
-    save; None when the EBM script no longer has the lines this hooks into (then nothing is saved)."""
+    """ebm.EBM_FRAME_JS that also submits plan B (its 5th argument) as APLANB; None when the EBM script no longer
+    has the lines this hooks into (then nothing is saved)."""
     js = ebm.EBM_FRAME_JS
     if js.count(_JS_ARGS) != 1 or js.count(_JS_SUBMIT) != 1:
         return None
     js = js.replace(_JS_ARGS, _JS_ARGS + "\nvar planB = arguments[4];")
-    submit = _JS_SUBMIT.replace("}, 60000);", f"}}, {SAVE_WAIT_MS});")
-    return js.replace(_JS_SUBMIT, _JS_ADD_B % f'"{APLANB_FIELD}"' + submit)
+    return js.replace(_JS_SUBMIT, _JS_ADD_B % f'"{APLANB_FIELD}"' + _JS_SUBMIT)
 
 
 def latest_query(demo_no, measurement_type: str) -> str:
@@ -148,13 +151,32 @@ def saved_check(before: dict | None, after: dict | None, plan: str) -> tuple[boo
     """(saved, note) from the newest measurement before and after the submit. Oscar keeps only the start of
     a value longer than 255 characters, so a saved value that starts the plan counts."""
     def norm(text):
-        return " ".join(str(text or "").split())
+        # Non-ASCII characters (≥, →, –) and "?" are left out: a latin1 database stores them as "?" or drops them
+        text = "".join(ch for ch in str(text or "") if ord(ch) < 128 and ch != "?")
+        return " ".join(text.split())
     if not after or (before and after.get("id") == before.get("id")):
         return False, "no new measurement in the database"
     saved, wanted = norm(after.get("dataField")), norm(plan)
     if saved == wanted or (saved and wanted.startswith(saved)):
         return True, "saved"
     return False, "a new measurement was saved but its text does not match the plan"
+
+
+def wait_until_saved(newest, before, plan: str, sleep=time.sleep, clock=time.monotonic) -> tuple[bool | None, str]:
+    """(saved, note) after the submit: `newest()` (the newest measurement, read through the database; it raises
+    when the query fails) is read every SAVE_POLL_INTERVAL_S until a new measurement is there, at most
+    SAVE_POLL_MAX_S. saved is None when the database could not be read."""
+    deadline = clock() + SAVE_POLL_MAX_S
+    while True:
+        try:
+            after = newest()
+        except Exception as e:
+            return None, f"the database could not be read ({type(e).__name__}); check the chart"
+        ok, note = saved_check(before, after, plan)
+        is_new = bool(after) and not (before and after.get("id") == before.get("id"))
+        if ok or is_new or clock() >= deadline:
+            return ok, note
+        sleep(SAVE_POLL_INTERVAL_S)
 
 
 def length_label(plan: str) -> str:

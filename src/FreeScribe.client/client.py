@@ -2145,6 +2145,15 @@ def generate_ebm_action_plan():
     threading.Thread(target=worker, daemon=True).start()
 
 
+def _newest_plan_measurement(demo_no, kind):
+    """The patient's newest APLAN / APLANB measurement (id, dataField, dateEntered), or None when there is none;
+    raises when the database query fails."""
+    rows = eform_selection_panel.db_conn.query_database(compare_plan.latest_query(demo_no, kind))
+    if rows is None:
+        raise RuntimeError("the database query failed")
+    return (rows or [None])[0]
+
+
 def save_ebm_action_plan():
     def finish(message):
         print(message.splitlines()[0])
@@ -2167,23 +2176,42 @@ def save_ebm_action_plan():
 
     def worker():
         try:
-            print(f"[{EBM_PROMPT}] demographic {demo_no}: saving the action plan with the EBM form")
-            result = _run_ebm_frame(demo_no, fid, "save", plan)
-            if result.get("missing") or not result.get("saved"):
-                _ebm_patient["demo_no"] = str(demo_no)
-                reason = f"the EBM form has no \"{result['missing']}\"" if result.get("missing") \
-                    else "the EBM form did not finish saving"
-                return root.after(0, finish, f"{ebm.STATUS_PREFIX} Not saved: {reason}.\n\n{plan}")
-            too_long = ebm.saved_length(plan) > ebm.APLAN_MAX_CHARS
-            status = "Action plan saved to APLAN." + (
-                f" It is longer than {ebm.APLAN_MAX_CHARS} characters, so Oscar kept only the start." if too_long else "")
+            # The form script returns right after clicking Submit; the database is then read until the new APLAN
+            # is there (it does not wait for the form page to reload, which was often never seen)
             try:
-                rows = eform_selection_panel.db_conn.query_database(ebm.latest_aplan_query(demo_no))
-                saved = " ".join(str((rows or [{}])[0].get("dataField") or "").split())
-                if not saved or (saved != " ".join(plan.split()) and not (too_long and " ".join(plan.split()).startswith(saved))):
-                    status += " The newest APLAN in the database does not match it yet; check the chart."
+                before = _newest_plan_measurement(demo_no, "APLAN")
             except Exception as e:
-                status += f" (Could not check the database: {type(e).__name__}.)"
+                before = e
+            print(f"[{EBM_PROMPT}] demographic {demo_no}: saving the action plan with the EBM form")
+            try:
+                result = _run_ebm_frame(demo_no, fid, "save", plan)
+            except Exception as e:  # e.g. Selenium's script timeout: Oscar may still have saved, so check below
+                result = {"error": type(e).__name__}
+            if result.get("missing"):
+                _ebm_patient["demo_no"] = str(demo_no)
+                return root.after(0, finish, f"{ebm.STATUS_PREFIX} Not saved: the EBM form has no "
+                                             f"\"{result['missing']}\".\n\n{plan}")
+            submitted = bool(result.get("submitted"))
+            if isinstance(before, Exception):
+                saved, note = None, f"the database could not be read before saving ({type(before).__name__}); check the chart"
+            else:
+                saved, note = compare_plan.wait_until_saved(lambda: _newest_plan_measurement(demo_no, "APLAN"),
+                                                            before, plan)
+            print(f"[{EBM_PROMPT}] APLAN: {note} (form script: "
+                  f"{'submit clicked' if submitted else result.get('error') or 'no reply'})")
+            too_long = ebm.saved_length(plan) > ebm.APLAN_MAX_CHARS
+            if saved:
+                status = "Action plan saved to APLAN." + (
+                    f" It is longer than {ebm.APLAN_MAX_CHARS} characters, so Oscar kept only the start."
+                    if too_long else "")
+            elif saved is False:
+                _ebm_patient["demo_no"] = str(demo_no)  # nothing saved: Populate can be clicked again
+                status = f"Not saved: {note}."
+            else:
+                if not submitted:
+                    _ebm_patient["demo_no"] = str(demo_no)
+                status = ("Action plan sent to APLAN" if submitted else "The EBM form script did not finish"
+                          ) + f", but {note}."
             root.after(0, finish, f"{ebm.STATUS_PREFIX} {status}\n\n{plan}")
         except Exception as e:
             _ebm_patient["demo_no"] = str(demo_no)
@@ -2355,15 +2383,16 @@ def save_compare_both(plan_a, plan_b):
         messagebox.showwarning(compare_plan.COMPARE_PROMPT, "These plans were not generated for the patient now open "
                                                             "in Oscar. Click Generate Note for this patient first.")
         return
-    db = eform_selection_panel.db_conn
-
-    def newest(kind):
-        rows = db.query_database(compare_plan.latest_query(demo_no, kind))
-        return (rows or [None])[0]
+    plans = {"APLAN": plan_a, compare_plan.APLANB_TYPE: plan_b}
 
     def worker():
         try:
-            before = {kind: newest(kind) for kind in ("APLAN", compare_plan.APLANB_TYPE)}
+            before = {}
+            for kind in plans:
+                try:
+                    before[kind] = _newest_plan_measurement(demo_no, kind)
+                except Exception as e:
+                    before[kind] = e
             print(f"{tag} demographic {demo_no}: saving A to APLAN and B to APLANB with the EBM form")
             driver = oscar.driver
             url = oscar.new_eform_template.format(fid=fid, demo_no=int(demo_no))
@@ -2376,22 +2405,31 @@ def save_compare_both(plan_a, plan_b):
                 result = {"error": f"{type(e).__name__}"}
             for error in result.get("errors") or []:
                 print(f"{tag} EBM form script error: {error}")
-            # "page reloaded" = Oscar answered the submit within SAVE_WAIT_MS; otherwise the database decides
+            # The script returns right after clicking Submit; the database then decides (it does not wait for the
+            # form page to reload, which was often never seen although Oscar saved)
+            submitted = bool(result.get("submitted"))
             print(f"{tag} form script finished in {time.time() - started:.0f}s: "
-                  f"{'page reloaded after submit' if result.get('saved') else 'page did not reload in time'}")
+                  f"{'submit clicked' if submitted else result.get('error') or 'no reply'}")
             if result.get("missing"):
                 return root.after(0, finish, f"{ebm.STATUS_PREFIX} Not saved: the EBM form has no "
                                              f"\"{result['missing']}\".")
-            # Judged by the database, not by the form page: a slow Oscar can save after the page stops waiting
-            checks = [(kind, plan, *compare_plan.saved_check(before[kind], newest(kind), plan))
-                      for kind, plan in (("APLAN", plan_a), (compare_plan.APLANB_TYPE, plan_b))]
+            checks = []
+            for kind, plan in plans.items():
+                if isinstance(before[kind], Exception):
+                    ok, note = None, (f"the database could not be read before saving "
+                                      f"({type(before[kind]).__name__}); check the chart")
+                else:
+                    ok, note = compare_plan.wait_until_saved(
+                        lambda k=kind: _newest_plan_measurement(demo_no, k), before[kind], plan)
+                checks.append((kind, plan, ok, note))
             lines = []
             for kind, plan, ok, note in checks:
-                lines.append(f"{ebm.STATUS_PREFIX} {kind}: {'saved' if ok else 'NOT saved'} ({note})")
-                print(f"{tag} {kind}: {'saved' if ok else 'not saved'} ({note})")
-            if not result.get("saved") and not any(ok for _k, _p, ok, _n in checks):
-                lines.append(f"{ebm.STATUS_PREFIX} Oscar did not answer the save in time "
-                             f"({result.get('error') or 'no reply'}); it may still be saving. Check the chart.")
+                word = {True: "saved", False: "NOT saved", None: "not checked"}[ok]
+                lines.append(f"{ebm.STATUS_PREFIX} {kind}: {word} ({note})")
+                print(f"{tag} {kind}: {word.lower()} ({note})")
+            if not submitted and not any(ok for _k, _p, ok, _n in checks):
+                lines.append(f"{ebm.STATUS_PREFIX} The EBM form script did not finish "
+                             f"({result.get('error') or 'no reply'}); check the chart.")
             root.after(0, finish, "\n".join(lines) + f"\n\nA (APLAN):\n{plan_a}\n\nB (APLANB):\n{plan_b}")
         except Exception as e:
             root.after(0, finish, f"{ebm.STATUS_PREFIX} Saving failed ({type(e).__name__}): {e}")

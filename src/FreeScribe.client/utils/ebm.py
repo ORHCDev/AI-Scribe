@@ -21,7 +21,10 @@ CHART_SKIP = {"Name", "dob", "postal", "todate", "billsheet", "bills", "bills1",
 # scripts run), waits for its own onload (chart summaries, history keywords), then:
 #  - "run": clicks "Run EBM Algorithms" (TotalScore) and returns the rule action plan and the chart fields;
 #  - "save": runs TotalScore too (so the other values it fills are saved as they are by hand), replaces the
-#    action plan with arguments[2], and clicks Submit; resolves once the frame has loaded the saved page.
+#    action plan with arguments[2], and clicks Submit; resolves right after the click ({submitted: true}).
+#    Whether Oscar saved it is checked in the database by AI-Scribe, not by waiting for the frame to reload: the
+#    reload was often never seen although the plan was saved. The frame is kept until Oscar answers the submit
+#    (at most 2 minutes), so the submit is not cut off.
 # The action plan box is emptied first: it opens with the patient's saved APLAN, which must not be taken as the
 # rules' plan when TotalScore stops before writing one. Errors thrown by the form's own scripts are caught and
 # returned, as the form has a few.
@@ -31,17 +34,17 @@ var done = arguments[arguments.length - 1];
 var frame = document.createElement("iframe");
 frame.style.display = "none";
 var loads = 0, errors = [], finished = false;
-var finish = function (result) {
+var finish = function (result, keepFrame) {
     if (finished) { return; }
     finished = true;
     result.errors = errors;
     result.billingLog = billingLog;
-    setTimeout(function () { frame.remove(); }, 0);
+    if (!keepFrame) { setTimeout(function () { frame.remove(); }, 0); }
     done(result);
 };
 frame.onload = function () {
     loads += 1;
-    if (loads > 1) { return finish({saved: true}); }
+    if (loads > 1) { frame.remove(); return; }  // Oscar's answer to the submit: the frame is no longer needed
     var w = frame.contentWindow, d = frame.contentDocument;
     var ap = d.getElementById("actionplan");
     if (!ap) { return finish({missing: "actionplan"}); }
@@ -115,7 +118,8 @@ var score = function (w, d, ap) {
     var submit = d.querySelector('input[type=submit][name=SubmitButton]');
     if (!submit) { return finish({missing: "SubmitButton"}); }
     submit.click();
-    setTimeout(function () { if (loads < 2) { finish({saved: false}); } }, 60000);
+    setTimeout(function () { frame.remove(); }, 120000);
+    finish({submitted: true}, true);
 };
 frame.src = url;
 document.body.appendChild(frame);
@@ -584,8 +588,3 @@ def plan_from_result_box(text: str) -> str:
     """The plan in the result box: every line AI-Scribe wrote itself (status, checks) is left out."""
     lines = [line for line in (text or "").splitlines() if not line.startswith(STATUS_PREFIX)]
     return "\n".join(lines).strip()
-
-
-def latest_aplan_query(demo_no) -> str:
-    return (f"SELECT dataField, dateEntered FROM measurements WHERE demographicNo = {int(demo_no)} "
-            "AND type = 'APLAN' ORDER BY dateEntered DESC, id DESC LIMIT 1")
