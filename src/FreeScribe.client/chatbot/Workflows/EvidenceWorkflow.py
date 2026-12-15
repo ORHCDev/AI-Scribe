@@ -44,9 +44,8 @@ MAX_PATIENT_SECTION_CHARS = 4000
 _PATIENT_CONTEXT_LETTER = (
     "most recent letter from the selected patient's chart")
 _PATIENT_CONTEXT_COMPLETE = (
-    "the selected patient's most recent letter, past medical history and risk "
-    "factors, recent cardiac measurements/investigations, vitals, labs and "
-    "current medications")
+    "the selected patient's past medical history and risk factors, recent "
+    "cardiac measurements/investigations, vitals, labs and current medications")
 
 # Patient-context measurement types, read directly from the Oscar EMR database
 # (never the vector store).
@@ -236,8 +235,8 @@ def _format_study(study) -> str:
     name="complete_workflow",
     description=(
         "Complete evidence search: the evidence_search answer with the selected "
-        "patient's whole chart (letter, medical history, cardiac measurements, "
-        "vitals, labs and medications) as context. Slower; only used when the "
+        "patient's chart data (medical history, cardiac measurements, vitals, "
+        "labs and medications) as context. Slower; only used when the "
         "user picks it by hand."
     ),
     keywords=[],
@@ -403,7 +402,7 @@ class EvidenceWorkflow(Workflow):
         """The selected patient's chart context for the answer prompts.
 
         The regular evidence search only reads the most recent letter (fast).
-        The Complete Workflow (``full_patient_context``) adds medical history,
+        The Complete Workflow (``full_patient_context``) only pulls medical history,
         cardiac measurements, vitals, labs and medications.
         """
         demo_no = str(context.curr_demo or "").strip()
@@ -412,9 +411,8 @@ class EvidenceWorkflow(Workflow):
         if context.db_conn is None:
             return ""
 
-        letter = self._latest_letter(context, demo_no)
-
         if not self.full_patient_context:
+            letter = self._latest_letter(context, demo_no)
             if not letter:
                 return ""
             if len(letter) > MAX_PATIENT_CONTEXT_CHARS:
@@ -428,9 +426,6 @@ class EvidenceWorkflow(Workflow):
             return f"Most recent letter:\n{letter}"
 
         sections: list[tuple[str, str]] = []
-
-        if letter:
-            sections.append(("Most recent letter", letter))
 
         # Past medical history, cardiac history and risk factors
         history = self._patient_tool_text(
