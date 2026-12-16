@@ -72,6 +72,7 @@ from utils.referral_form_processor import get_referral_labels, get_referral_json
 from utils import referral_requisition
 from utils import ebm
 from utils import compare_plan
+from utils.chat_markdown import insert_markdown
 from utils import ecg_analysis
 from utils import oa_output
 from utils.lab_analysis import analyze_plan_for_labs, pick_most_extensive
@@ -3585,7 +3586,9 @@ def chatbot_send_message(text=None, workflow=None, on_result=None, user_label="U
             workflow_label = f"[{workflow_type.replace('_', ' ').title()}]"
 
             chat_log_display.scrolled_text.config(state='normal')
-            chat_log_display.scrolled_text.insert(tk.END, f"CHATBOT {workflow_label}:\n{resp}\n")
+            chat_log_display.scrolled_text.insert(tk.END, f"CHATBOT {workflow_label}:\n")
+            insert_markdown(chat_log_display.scrolled_text, resp)
+            chat_log_display.scrolled_text.insert(tk.END, "\n")
 
             if sources:
                 src_label = tk.Label(
@@ -3732,7 +3735,7 @@ def load_chat_history_session(event=None):
     chat_log_display.clear_add_to_oscar_callback()
     chat_log_display.scrolled_text.config(state='normal')
     chat_log_display.scrolled_text.delete("1.0", tk.END)
-    chat_log_display.scrolled_text.insert(tk.END, text)
+    insert_markdown(chat_log_display.scrolled_text, text)
     chat_log_display.scrolled_text.config(state='disabled')
 
 
