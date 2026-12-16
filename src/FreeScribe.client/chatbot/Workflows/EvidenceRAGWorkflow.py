@@ -30,6 +30,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from chatbot.RAG import evidence_checks as checks
+from chatbot.RAG import trial_criteria, trial_passages
+from chatbot.RAG.trial_passages import OWN_QUERIES
 from chatbot.RAG.guideline_search import (find_definitions, format_passages, page_ref, retrieve_guideline_passages,
                                           term_pattern)
 from chatbot.Workflows.EvidenceWorkflow import EvidenceWorkflow
@@ -42,6 +44,12 @@ MAX_QUERIES = 8
 # Recommendations keep 40: relevant ones sat as deep as vector rank 38 (retrieval probe, 83 selected; 11% lost
 # at 30). Discussion: 30 changed about a quarter of the picks.
 REC_CANDIDATES, DISCUSSION_CANDIDATES = 40, 30
+# Of those candidates, MedCPT scores only the best this many by RRF of vector and BM25 rank (guideline_search
+# rrf_cut). Measured on 8 letters, every pick read against its letter, estimated time on a clinic PC per letter:
+# recommendations 66 -> 33 s with as many fitting picks (83 vs 79 of 142); discussion 35 -> 17 s at 15 (61 of 71
+# picks the same); trial search 66 -> 44 s at 20 with the same trials but one (at 15, HOPE-3 was lost, the one
+# trial that fit letter 3).
+REC_RERANK_TOP, DISCUSSION_RERANK_TOP, TRIAL_SEARCH_RERANK_TOP = 20, 15, 20
 # Checklist items (problems, symptoms, results, lifestyle) that no query is about get a query of their own, at
 # most this many, recommendations only (40 candidates each, about half the cost of a full query): without one a
 # suggestion about them could only cite the wrong recommendation, and verification removed it (letter 2: sleep
@@ -88,7 +96,8 @@ TRIAL_QUESTION_RE = re.compile(r"\b(?:trials?|rcts?)\b|\bstud(?:y|ies)\b", re.IG
 GUIDELINE_QUESTION_RE = re.compile(r"\bguidelines?\b|\brecommend", re.IGNORECASE)
 # Trials checked against the patient per question, passages per query when looking for them, and passages of
 # each trial's own paper given to the checks (its enrolment criteria, its summary, the passage that matched)
-MAX_TRIALS, TRIAL_HITS_PER_QUERY, TRIAL_PASSAGE_CANDIDATES = 10, 6, 15
+# (TRIAL_PASSAGE_CANDIDATES and the two own-paper queries are in chatbot.RAG.trial_passages)
+MAX_TRIALS, TRIAL_HITS_PER_QUERY = 10, 6
 # Vector candidates per trial query (MedCPT reranks each, so this sets the time). A trial paper is about 45
 # passages, so 15 candidates often came from 2-3 papers (measured on 12 item queries: 15 found fewer than the 6
 # trials asked for in 7 of 12 queries and 44 trials in all; 30 filled 10 of 12 and found 53; 40 found 55).
@@ -107,13 +116,6 @@ _LOCAL_MODELS = threading.RLock()
 MAX_TRIAL_ITEM_QUERIES = 10
 # Trials whose best passage scores below this are not checked (trial scores run lower than guideline scores)
 TRIAL_MIN_SCORE = -3.0
-TRIAL_CRITERIA_QUERY = "patients were eligible if inclusion criteria exclusion criteria enrolled"
-TRIAL_SUMMARY_QUERY = "patients were randomly assigned compared with primary end point results conclusions"
-# A study document is a trial when the library names it "RCT <name> for <topic> <year>.pdf". The words "randomly
-# assigned" are not enough: a cohort study, a review and a risk analysis that mention randomized trials were
-# taken for trials and shown by their file names ("1nejm200007063430103"). A Wiki Journal Club summary named
-# "RCT ..." counts even when its text lacks those words.
-_RCT_FILE_RE = re.compile(r"^RCT\b", re.IGNORECASE)
 # Flow-diagram passages ("49 Withdrew consent 14 Were lost to follow-up 224 Randomized"): they repeat "enrolled",
 # "excluded" and "eligibility criteria", so the criteria search found them, and their exit reasons were listed as
 # exclusion criteria. Left out of the passages a trial is checked with.
@@ -121,8 +123,8 @@ _FLOW_COUNT_RE = re.compile(r"\b\d{1,5}\s+(?:Were|Was|Had|Did|Withdrew|Lost|Died
                             r"Excluded|Declined|Completed|Received|Included|Patients|Participants|Other)\b")
 FLOW_MIN_COUNTS = 4
 _TRIAL_SOURCES = None  # filled on first use from the index
-# Each trial's criteria and summary passages, the same for every question: {source: [passage dicts]}, kept until
-# the index changes (looked up once instead of 2 searches per trial per question)
+# Each trial's own-paper search results, the same for every question: {source: {role: [passage dicts]}}, read
+# from trial_passages.json next to the index (chatbot.RAG.trial_passages) and kept until the index changes
 _TRIAL_PASSAGES, _TRIAL_PASSAGES_INDEX = {}, None
 # Passages given to the trial criteria check: the enrolment criteria in full, the matched and summary passages
 # shortened (what a trial tested is in its first sentences), so the prompt is about a third shorter
@@ -236,8 +238,11 @@ does not give (only the eGFR, no albumin result), "unknown".
 Name each condition as the recommendation states it, in a few words (e.g. "LVEF 40% or less", "eGFR above
 30"), never a category name such as "risk category". Each evidence is the shortest exact quote that shows it.
 
-Respond ONLY with JSON, one [condition, status, evidence] list per condition:
-{{"recommendations": [{{"n": 1, "conditions": [["LVEF 40% or less", "met", "LVEF is 25%"], ["NYHA class II to IV", "unknown", ""]]}}]}}"""
+Write the evidence before the status: first copy the letter's words about this condition (or "" when it says
+nothing), then decide the status from those words.
+
+Respond ONLY with JSON, one [condition, evidence, status] list per condition:
+{{"recommendations": [{{"n": 1, "conditions": [["LVEF 40% or less", "LVEF is 25%", "met"], ["NYHA class II to IV", "", "unknown"]]}}]}}"""
 
 
 DEFAULT_ANSWER_PROMPT = """\
@@ -337,12 +342,14 @@ You check whether a patient could have been enrolled in randomized trials. You o
 PATIENT LETTER
 {patient_context}
 
-TRIALS (each with passages from its own paper)
+TRIALS (each with its enrolment criteria list, or passages from its own paper when it has no list)
 {trials}
 
-For each trial, list its main enrolment criteria exactly as its passages state them, each marked "inclusion"
-(patients had to have it, e.g. "LVEF 35% or less") or "exclusion" (patients with it were left out, e.g. "acute
-pulmonary edema"). Only criteria written in the passages; an empty list when they give none. Why patients
+For each trial, take each criterion of its list as written, kept as "inclusion" or "exclusion" as the list
+marks it. A trial without a list: list its main enrolment criteria exactly as its passages state them, each
+marked "inclusion" (patients had to have it, e.g. "LVEF 35% or less") or "exclusion" (patients with it
+were left out, e.g. "acute pulmonary edema"). Only criteria in the list or written in the passages; an
+empty list when they give none. Why patients
 left or were dropped after screening (withdrew consent, lost to follow-up, protocol violation, counts in a flow
 diagram) are not enrolment criteria. For each, say
 whether the letter shows the patient HAS it:
@@ -371,8 +378,12 @@ A closely equivalent measure of the same thing counts, named in the evidence (cr
 "Indication for" the treatment the trial tested is left out like taking it.
 Each criterion in a few words; each evidence the shortest exact quote that shows it.
 
-Respond ONLY with JSON, one [criterion, inclusion or exclusion, yes / no / unknown, evidence] list per criterion:
-{{"trials": [{{"n": 1, "criteria": [["LVEF 35% or less", "inclusion", "yes", "LVEF is 25%"], ["acute pulmonary edema", "exclusion", "unknown", ""]]}}]}}"""
+Write the evidence before the answer: first copy the letter's words about this criterion (or "" when it says
+nothing), then decide yes / no / unknown from those words.
+
+Respond ONLY with JSON, one [criterion, inclusion or exclusion, evidence, yes / no / unknown] list per
+criterion, always all four (evidence "" when unknown):
+{{"trials": [{{"n": 1, "criteria": [["LVEF 35% or less", "inclusion", "LVEF is 25%", "yes"], ["acute pulmonary edema", "exclusion", "", "unknown"]]}}]}}"""
 
 
 DEFAULT_TRIAL_ANSWER_PROMPT = """\
@@ -460,6 +471,11 @@ def _not_fit_rule(condition: str) -> str:
     return f"it left out patients with {m.group(1)}" if m else f"it requires {condition}"
 
 
+_DIRECTION_WORD_RE = re.compile(r"[a-z]{4,}|\d+(?:\.\d+)?")
+_DIRECTION_STOP = {"with", "have", "patients", "patient", "history", "than", "least", "more", "less", "were", "that",
+                   "from", "within", "before", "after", "years", "level"}
+_CLAUSE_RE = re.compile(r"[^.;:]{20,400}")  # a clause of the paper: between full stops, semicolons and colons
+DIRECTION_MIN_OVERLAP = 0.75
 _INCLUSION_CUE_RE = re.compile(r"inclusion criteri|were eligible|eligible if|eligible patients|were included", re.I)
 _EXCLUSION_CUE_RE = re.compile(r"exclusion criteri|were excluded|excluded if|not eligible", re.I)
 
@@ -474,29 +490,77 @@ def _criteria_direction(criteria: list, texts: list[str]) -> list:
     """Each criterion marked "exclusion" is set to "inclusion" when the trial's own text has it after an inclusion
     heading ("Key inclusion criteria were ... an age of 60 years or more with at least one cardiovascular risk
     factor"): a passage cut just before "Key exclusion criteria" made the check call it an exclusion, and SUSTAIN-6
-    was ruled out for a 75-year-old. Found by the criterion's first words; left as it is when not found."""
+    was ruled out for a 75-year-old. The criterion is found by its words (it is written shorter than the paper's
+    sentence): the clause of the paper with most of them, at least DIRECTION_MIN_OVERLAP. Left as it is when not
+    found."""
     out = []
     for c in criteria:
         if isinstance(c, list) and len(c) >= 2 and str(c[1]).strip().lower() == "exclusion":
-            key = " ".join(re.sub(r"[^a-z0-9%.<>≥≤ ]", " ", str(c[0]).lower()).split())[:30]
-            for text in texts if len(key) >= 12 else []:
-                flat = " ".join(re.sub(r"[^a-z0-9%.<>≥≤ ]", " ", text.lower()).split())
-                i = flat.find(key)
-                if i < 0:
-                    continue
-                before = flat[max(0, i - 600):i]
+            words = set(_DIRECTION_WORD_RE.findall(str(c[0]).lower())) - _DIRECTION_STOP
+            best, where = 0.0, None
+            for text in texts if len(words) >= 2 else []:
+                low = text.lower()
+                for m in _CLAUSE_RE.finditer(low):
+                    found = [w for w in _DIRECTION_WORD_RE.finditer(m.group(0)) if w.group(0) in words]
+                    share = len({w.group(0) for w in found}) / len(words)
+                    if share > best:  # the heading may be in the clause itself ("Patients were excluded if ...")
+                        best, where = share, (low, m.start() + found[0].start())
+            if where and best >= DIRECTION_MIN_OVERLAP:
+                low, i = where
+                before = low[max(0, i - 600):i]
                 inc = [m.end() for m in _INCLUSION_CUE_RE.finditer(before)]
                 exc = [m.end() for m in _EXCLUSION_CUE_RE.finditer(before)]
                 if inc and (not exc or inc[-1] > exc[-1]):
                     c = [c[0], "inclusion"] + list(c[2:])
-                    break
         out.append(c)
     return out
+
+
+def _listed_direction(criteria: list, source: str) -> list:
+    """A trial's checked criteria with their direction: as its criteria list marks them when it has one
+    (chatbot.RAG.trial_criteria.direction), else corrected from the paper's text (_criteria_direction)."""
+    if trial_criteria.entry(source) is not None:
+        return trial_criteria.direction(criteria, source)
+    return _criteria_direction(criteria, _paper_texts(source))
 
 
 def _short_name(source: str) -> str:
     """A trial's name from its library name: "RCT EMPEROR-Reduced for HFrEF 2020" -> "EMPEROR-Reduced"."""
     return re.sub(r"\s+for\s+.*$", "", re.sub(r"^RCT\s+", "", source, flags=re.IGNORECASE)).strip() or source
+
+
+def _reply_rows(reply: str | None, key: str = "trials") -> list[dict] | None:
+    """The rows (trials, recommendations) of a check reply, also when several were written into one object ({"n": 1, "criteria": [...],
+    "n": 2, "criteria": [...]}: JSON keeps only the last of repeated keys, so those trials lost their criteria).
+    None when the reply is not JSON."""
+    def split(pairs):
+        groups, cur = [], {}
+        for k, v in pairs:
+            if k == "n" and "n" in cur:
+                groups.append(cur)
+                cur = {}
+            cur[k] = v
+        groups.append(cur)
+        return groups[0] if len(groups) == 1 else {"__split__": groups}
+
+    text = re.sub(r"^\s*```(?:json)?|```\s*$", "", (reply or "").strip())
+    data = None
+    for end in ("", "}", "]}", "}]}", "]}]}"):  # a reply that left out its last closing brackets
+        try:
+            data = json.loads(text + end, object_pairs_hook=split)
+            break
+        except ValueError:
+            continue
+    if data is None:
+        data = checks.parse_json(reply)
+    if isinstance(data, list):  # the rows without their {"trials": ...} wrapper
+        data = {key: data}
+    if not isinstance(data, dict):
+        return None
+    rows = []
+    for x in data.get(key) or []:
+        rows += x["__split__"] if isinstance(x, dict) and "__split__" in x else [x]
+    return rows
 
 
 def _in_batch(rows: list, batch: list[int]) -> list[dict]:
@@ -531,6 +595,16 @@ def _trial_chars(passage: dict) -> int:
 def _is_flow(passage: dict) -> bool:
     """A trial paper's flow-diagram passage (counts of patients screened, excluded, lost): not enrolment criteria."""
     return len(_FLOW_COUNT_RE.findall(passage.get("text") or "")) >= FLOW_MIN_COUNTS
+
+
+def _own_passages(found: dict[str, list[dict]]) -> list[dict]:
+    """A trial's criteria and summary passages from its own-paper search results ({role: passages}, see
+    chatbot.RAG.trial_passages), flow-diagram passages left out, each marked with its 'trial_role'."""
+    own = []
+    for _q, k, role in OWN_QUERIES:
+        kept = [h for h in found.get(role) or [] if not _is_flow(h)][:k]
+        own += [dict(h, trial_role=role) for h in kept if h["id"] not in {x["id"] for x in own}]
+    return own
 
 
 def _combine(guide: WorkflowResult, trial: WorkflowResult) -> WorkflowResult:
@@ -629,7 +703,8 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         vectors = vectors or self._vectors([*queries, *(coverage or [])])
         recs = [_keep(retrieve_guideline_passages(search, q, top_k=REC_PER_QUERY, doc_type="guideline",
                                                   kinds=("recommendation",), candidates=REC_CANDIDATES,
-                                                  per_source_cap=REC_PER_GUIDELINE, query_vector=vectors.get(q)))
+                                                  rerank_top=REC_RERANK_TOP, per_source_cap=REC_PER_GUIDELINE,
+                                                  query_vector=vectors.get(q)))
                 for q in [*queries, *(coverage or [])]]
         return _merge(recs, MAX_REC_PASSAGES)
 
@@ -640,6 +715,7 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         vectors = vectors or self._vectors(queries)
         discussion = [_keep(retrieve_guideline_passages(search, q, top_k=DISCUSSION_PER_QUERY, doc_type="guideline",
                                                         kinds=("text",), candidates=DISCUSSION_CANDIDATES,
+                                                        rerank_top=DISCUSSION_RERANK_TOP,
                                                         query_vector=vectors.get(q)))
                       for q in queries]
         return _merge(discussion, MAX_DISCUSSION_PASSAGES)
@@ -693,10 +769,10 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         def check(batch):
             reply = _ask(context, "evidence_rag_conditions", DEFAULT_CONDITIONS_PROMPT, "condition check",
                          patient_context=patient_context, recommendations="\n\n".join(blocks[i] for i in batch))
-            data = checks.parse_json(reply)
-            if data is None:
+            rows = _reply_rows(reply, "recommendations")
+            if rows is None:
                 _log_unreadable(f"condition check [{batch[0] + 1}-{batch[-1] + 1}]", reply)
-            return _in_batch((data or {}).get("recommendations") or [], [i + 1 for i in batch])
+            return _in_batch(rows or [], [i + 1 for i in batch])
 
         with ThreadPoolExecutor(max_workers=len(batches)) as pool:  # the calls run at the same time
             found = [r for part in pool.map(check, batches) for r in part]
@@ -770,9 +846,7 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         """Study documents that are trials: those the library names "RCT ..."."""
         global _TRIAL_SOURCES
         if _TRIAL_SOURCES is None:
-            from chatbot.RAG.guideline_search import _index
-            _TRIAL_SOURCES = {c["source"] for c in _index().chunks
-                              if c.get("doc_type") == "study" and _RCT_FILE_RE.match(c.get("file") or "")}
+            _TRIAL_SOURCES = trial_passages.trial_sources()
         return _TRIAL_SOURCES
 
     def _find_trials(self, queries: list[str]) -> list[dict]:
@@ -789,7 +863,8 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         best, per_query = {}, []
         for q in queries:
             hits = [h for h in retrieve_guideline_passages(search, q, top_k=TRIAL_HITS_PER_QUERY, doc_type="study",
-                                                           candidates=TRIAL_SEARCH_CANDIDATES, per_source_cap=1)
+                                                           candidates=TRIAL_SEARCH_CANDIDATES, per_source_cap=1,
+                                                           rerank_top=TRIAL_SEARCH_RERANK_TOP)
                     if h["source"] in trials and h.get("rerank_score", 0.0) >= TRIAL_MIN_SCORE and not _is_flow(h)]
             per_query.append([h["source"] for h in hits])  # best first
             for h in hits:
@@ -808,27 +883,23 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         ranked = sorted((best[x] for x in chosen), key=lambda h: h["rerank_score"], reverse=True)
         global _TRIAL_PASSAGES, _TRIAL_PASSAGES_INDEX
         from chatbot.RAG.guideline_search import _index
-        if _TRIAL_PASSAGES_INDEX is not _index():
-            _TRIAL_PASSAGES, _TRIAL_PASSAGES_INDEX = {}, _index()
+        index = _index()
+        if _TRIAL_PASSAGES_INDEX is not index:
+            _TRIAL_PASSAGES, _TRIAL_PASSAGES_INDEX = trial_passages.load(index), index
+        searched = False
         out = []
         for hit in ranked:
-            if hit["source"] not in _TRIAL_PASSAGES:
-                own = []
-                for q, k, role in ((TRIAL_CRITERIA_QUERY, 2, "criteria"), (TRIAL_SUMMARY_QUERY, 1, "summary")):
-                    # a few extra, so k remain after flow-diagram passages are left out
-                    found_q = [h for h in retrieve_guideline_passages(
-                                   search, q, top_k=k + 3, source=hit["source"], doc_type="study",
-                                   candidates=TRIAL_PASSAGE_CANDIDATES, per_source_cap=k + 3)
-                               if h["source"] == hit["source"] and not _is_flow(h)]
-                    own += [dict(h, trial_role=role) for h in found_q[:k]
-                            if h["id"] not in {x["id"] for x in own}]
-                _TRIAL_PASSAGES[hit["source"]] = own
+            if hit["source"] not in _TRIAL_PASSAGES:  # a trial added since the file was built
+                _TRIAL_PASSAGES[hit["source"]] = trial_passages.search_own(search, hit["source"])
+                searched = True
             found = {hit["id"]: dict(hit, trial_role="match")}
-            for h in _TRIAL_PASSAGES[hit["source"]]:
+            for h in _own_passages(_TRIAL_PASSAGES[hit["source"]]):
                 found.setdefault(h["id"], h)  # a criteria passage that also matched keeps its full length
                 if h["id"] == hit["id"] and h["trial_role"] == "criteria":
                     found[h["id"]] = h
             out.append({"source": hit["source"], "passages": list(found.values())})
+        if searched:
+            trial_passages.save(index, _TRIAL_PASSAGES)
         return out
 
     def _run_trials(self, question: str, patient_context: str, queries: list[str], context: WorkflowContext,
@@ -840,7 +911,7 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
         if not found:
             return WorkflowResult(response="### Trials that may fit this patient\nNo trial in the library matched "
                                            "this question.", sources=[], metadata={"queries": queries})
-        passages, candidates, blocks = {}, {}, []
+        passages, candidates, blocks, crit_blocks = {}, {}, [], []
         for n, trial in enumerate(found, 1):
             nums = []
             for p in trial["passages"]:
@@ -850,6 +921,10 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
             year = trial["passages"][0].get("year") or "year ?"
             blocks.append(f"TRIAL {n}: {trial['source']} ({year})\n" + "\n".join(
                 f"  [{m}] {' '.join(passages[m]['text'].split())[:_trial_chars(passages[m])]}" for m in nums))
+            # the criteria check reads the trial's criteria list when it has one (chatbot.RAG.trial_criteria)
+            listed = trial_criteria.block_lines(trial["source"])
+            crit_blocks.append(f"TRIAL {n}: {trial['source']} ({year})\n" + "\n".join(listed)
+                               if listed else blocks[-1])
 
         # enrolment criteria against the letter, CONDITION_BATCH trials per call, the calls at the same time
         numbers = list(candidates)
@@ -858,15 +933,15 @@ class EvidenceRAGWorkflow(EvidenceWorkflow):
 
             def check(batch):
                 reply = _ask(context, "evidence_rag_trial_criteria", DEFAULT_TRIAL_CRITERIA_PROMPT, "trial criteria",
-                             patient_context=patient_context, trials="\n\n".join(blocks[n - 1] for n in batch))
-                data = checks.parse_json(reply)
-                if data is None:
+                             patient_context=patient_context, trials="\n\n".join(crit_blocks[n - 1] for n in batch))
+                rows = _reply_rows(reply)
+                if rows is None:
                     _log_unreadable(f"trial criteria {batch}", reply)
                 # A reply's "n" outside this batch is renumbered by position: a batch of only TRIAL 10 came back
                 # as "n": 1, and its criteria overwrote trial 1's (EMPEROR-Reduced showed CASTLE-AF's criteria).
-                return [{"n": x["n"], "conditions": checks.criteria_as_conditions(_criteria_direction(
-                            x.get("criteria") or [], _paper_texts(candidates[x["n"]]["source"])))}
-                        for x in _in_batch((data or {}).get("trials") or [], batch)]
+                return [{"n": x["n"], "conditions": checks.criteria_as_conditions(_listed_direction(
+                            x.get("criteria") or [], candidates[x["n"]]["source"]))}
+                        for x in _in_batch(rows or [], batch)]
 
             with ThreadPoolExecutor(max_workers=len(batches)) as pool:
                 rows = [r for part in pool.map(check, batches) for r in part]

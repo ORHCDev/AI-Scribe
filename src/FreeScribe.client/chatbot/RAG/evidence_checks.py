@@ -259,8 +259,11 @@ def rec_statuses(text: str, numbers: list[int], letter: str) -> dict[int, dict]:
     for n in numbers:
         conditions = []
         for c in (by_n.get(n) or {}).get("conditions") or []:
-            if isinstance(c, list):  # compact form: [condition, status, evidence]
-                c = dict(zip(("condition", "status", "evidence"), c))
+            if isinstance(c, list):  # compact form: [condition, evidence, status]; the older [condition, status, evidence]
+                if len(c) >= 3 and _one_line(c[1]).lower() in ("met", "not_met", "unknown") \
+                        and _one_line(c[2]).lower() not in ("met", "not_met", "unknown"):
+                    c = [c[0], c[2], c[1]] + list(c[3:])
+                c = dict(zip(("condition", "evidence", "status"), c))
             if not isinstance(c, dict) or not _one_line(c.get("condition")) \
                     or _one_line(c.get("condition")).lower() in _CATEGORY_NAMES:
                 continue
@@ -590,7 +593,8 @@ def parse_trials(text: str) -> list[dict] | None:
 
 
 def criteria_as_conditions(criteria: list) -> list[dict]:
-    """Trial enrolment criteria [criterion, inclusion / exclusion, yes / no / unknown, evidence] as conditions the
+    """Trial enrolment criteria [criterion, inclusion / exclusion, evidence, yes / no / unknown] (or the older
+    [criterion, inclusion / exclusion, yes / no / unknown, evidence]) as conditions the
     patient must meet: an inclusion criterion the patient has is met, one he does not have is not met; an exclusion
     criterion the patient has is not met (shown as "has <criterion>"), one he does not have is met. The sign is set
     here, not by the LLM rewriting exclusions as negations (it got those backwards)."""
@@ -600,8 +604,16 @@ def criteria_as_conditions(criteria: list) -> list[dict]:
             c = [c.get("criterion"), c.get("type"), c.get("has"), c.get("evidence")]
         if not isinstance(c, list) or len(c) < 3:
             continue
-        name, kind, has = _one_line(c[0]), _one_line(c[1]).lower(), _one_line(c[2]).lower()
-        evidence = _one_line(c[3]) if len(c) > 3 else ""
+        name, kind = _one_line(c[0]), _one_line(c[1]).lower()
+        if len(c) > 3 and _one_line(c[3]).lower() in ("yes", "no", "unknown") \
+                and _one_line(c[2]).lower() not in ("yes", "no", "unknown"):
+            has, evidence = _one_line(c[3]).lower(), _one_line(c[2])  # evidence first, then the verdict
+        else:
+            has, evidence = _one_line(c[2]).lower(), (_one_line(c[3]) if len(c) > 3 else "")
+        if has not in ("yes", "no", "unknown", "") and kind == "inclusion":
+            # a quote where "yes" belongs: ["aged at least 18 years", "inclusion", "68 yo"] or [..., "68 yo", "68 yo"];
+            # the quote is still checked against the letter
+            has, evidence = "yes", evidence or _one_line(c[2])
         if not name or kind not in ("inclusion", "exclusion"):
             continue
         if has not in ("yes", "no"):

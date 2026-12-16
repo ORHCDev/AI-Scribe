@@ -1,0 +1,1968 @@
+# Enrolment criteria of each trial in the RCT library, written once from the trial paper's text in the index
+# (chunks.jsonl), so a trial question does not have the LLM pull them out of two passages each time.
+# Drafted by Claude from the library text only (not from memory); a clinician should check them before use.
+# The full lists of many trials are in supplements the library does not hold: those trials say so in 'note'.
+#
+# Per trial (key = the index's source name):
+#   population: one line, who was randomized
+#   inclusion:  every item must hold ("One of: a; b" when any one is enough)
+#   exclusion:  any item rules the patient out
+#   checks:     numbers every enrolled patient met, for code to compare with the patient's values:
+#               [measure, op, value]; measure is one of age, lvef, egfr, nyha, sbp, dbp, ldl, hdl, tg, hba1c,
+#               bmi, ntprobnp, bnp, uacr, potassium, hr, crp, hb, ferritin, tsat, crcl, platelets, lvot_gradient,
+#               cha2ds2vasc
+#               Fixed units: age years; lvef %; egfr and crcl mL/min(/1.73m2); nyha class 1-4; sbp, dbp,
+#               lvot_gradient mmHg; ldl, hdl, tg mg/dL; hba1c %; bmi kg/m2; ntprobnp, bnp pg/mL; uacr mg/g;
+#               potassium mmol/L; hr bpm; crp mg/L; hb g/L; ferritin ug/L; tsat %; platelets x10^9/L.
+#               When the paper gives sex- or rhythm-specific cut-offs only the loosest one is a check, so a
+#               failed check rules the patient out but a passed one still needs the inclusion text read.
+#   note:       what the paper's text does not say
+
+"RCT A-HeFT for HFrEF 2004":
+  population: Black adults with NYHA III-IV heart failure and dilated ventricles on standard therapy
+  inclusion:
+    - Age 18 or older, self-identified as black (African descent)
+    - NYHA class III or IV heart failure for at least 3 months
+    - On standard heart failure therapy (ACE inhibitor, ARB, beta-blocker for at least 3 months, digoxin, spironolactone, diuretics as appropriate)
+    - "One of, within 6 months: LVEF 35% or less; LVEF under 45% with LV end-diastolic diameter over 2.9 cm/m2 or over 6.5 cm"
+  exclusion:
+    - Pregnant, nursing, or of childbearing age without contraception
+    - MI, acute coronary syndrome or stroke within 3 months
+    - Cardiac surgery or PCI within 3 months, or likely to need them
+    - Significant valvular disease, hypertrophic or restrictive cardiomyopathy, active myocarditis, uncontrolled hypertension
+    - Cardiac arrest or life-threatening arrhythmia within 3 months (unless treated with an ICD)
+    - IV inotropes within 1 month
+    - Possible need for heart transplant
+    - Symptomatic hypotension
+    - Another illness likely to limit survival
+  checks: [[age, ">=", 18], [nyha, ">=", 3]]
+
+"RCT ABYSS for Post-MI 2024":
+  population: Adults at least 6 months after MI, on a beta-blocker, without reduced LVEF or recent heart failure
+  inclusion:
+    - Age 18 or older
+    - MI (STEMI, NSTEMI or silent MI) at least 6 months before randomization
+    - Currently taking a beta-blocker (any agent, any dose)
+  exclusion:
+    - Uncontrolled hypertension
+    - Heart failure episode within 2 years, or LVEF under 40%
+    - Acute coronary syndrome within 6 months
+    - Persistent angina or ischemia (over 10% of myocardium) needing a beta-blocker
+    - Ventricular or supraventricular arrhythmia within 1 year needing a beta-blocker
+    - Pregnancy or breastfeeding
+  checks: [[age, ">=", 18], [lvef, ">=", 40]]
+  note: Library copy is a Wiki Journal Club summary
+
+"RCT ADVENT for AF 2023":
+  population: Adults 75 or younger with symptomatic drug-refractory paroxysmal AF, pulsed field vs thermal ablation
+  inclusion:
+    - Age 75 or younger
+    - Symptomatic paroxysmal AF
+    - AF not controlled by at least one antiarrhythmic drug (class I, II, III or IV)
+  exclusion: []
+  checks: [[age, "<=", 75]]
+  note: Full inclusion and exclusion lists are in the supplementary appendix, not in the library
+
+"RCT ADVOR for Acute HF 2022":
+  population: Adults admitted with acute decompensated heart failure and volume overload, acetazolamide vs placebo with loop diuretics
+  inclusion:
+    - Adult admitted to hospital for acute decompensated heart failure
+    - At least one sign of volume overload (edema, pleural effusion or ascites)
+    - "NT-proBNP over 1000 pg/mL or BNP over 250 pg/mL"
+    - "Oral furosemide at least 40 mg daily (or equivalent: bumetanide 1 mg, torsemide 20 mg) for at least 1 month"
+  exclusion:
+    - Taking acetazolamide or another proximal tubular diuretic, including an SGLT2 inhibitor
+    - Systolic BP under 90 mmHg
+    - eGFR under 20
+    - IV loop diuretic over 80 mg furosemide equivalent during this admission before randomization
+  checks: [[sbp, ">=", 90], [egfr, ">=", 20]]
+  note: Further criteria are in the supplement (Section S2)
+
+"RCT AFIRE for Antithrombotic 2019":
+  population: AF with stable coronary artery disease (PCI or CABG over 1 year ago, or angiographic CAD), rivaroxaban alone vs with an antiplatelet
+  inclusion:
+    - Atrial fibrillation
+    - CHADS2 score of 1 or more
+    - "One of: PCI at least 1 year before; angiographic CAD (stenosis 50% or more) not needing revascularization; CABG at least 1 year before"
+  exclusion:
+    - History of stent thrombosis
+    - Active cancer
+    - Poorly controlled hypertension
+  checks: []
+
+"RCT ALLHAT for Hypertension 2002":
+  population: Adults 55 or older with hypertension and at least one more coronary risk factor
+  inclusion:
+    - Age 55 or older
+    - Stage 1 or 2 hypertension
+    - "At least one of: MI or stroke over 6 months before; LV hypertrophy on ECG or echo; type 2 diabetes; current smoking; HDL under 35 mg/dL (0.91 mmol/L); other documented atherosclerotic disease"
+  exclusion:
+    - Hospitalized or treated symptomatic heart failure
+    - Known LVEF under 35%
+  checks: [[age, ">=", 55]]
+
+"RCT AMPLIFY for VTE and anticoagulation 2013":
+  population: Adults with acute symptomatic proximal DVT or PE, apixaban vs enoxaparin then warfarin
+  inclusion:
+    - Age 18 or older
+    - Objectively confirmed symptomatic proximal DVT (popliteal vein or above) or PE
+  exclusion:
+    - Active bleeding, high bleeding risk, or contraindication to enoxaparin and warfarin
+    - Cancer with long-term low-molecular-weight heparin planned
+    - DVT or PE provoked without a persistent risk factor
+    - Less than 6 months of anticoagulation planned
+    - Another indication for long-term anticoagulation, dual antiplatelet therapy, aspirin over 165 mg daily, or strong CYP3A4 inhibitors
+    - More than 2 doses of once-daily LMWH, fondaparinux or VKA, more than 3 doses of twice-daily LMWH, or over 36 h of IV heparin before randomization
+    - Hemoglobin under 9 g/dL, platelets under 100,000/mm3
+    - Creatinine over 2.5 mg/dL (220 umol/L) or creatinine clearance under 25 mL/min
+  checks: [[age, ">=", 18], [crcl, ">=", 25], [platelets, ">=", 100]]
+  note: Full lists are in the supplement and protocol
+
+"RCT AMPLIFY-EXT for VTE and anticoagulation 2013":
+  population: VTE patients who finished 6 to 12 months of anticoagulation with equipoise about continuing, apixaban 2.5 or 5 mg vs placebo
+  inclusion:
+    - DVT or PE treated with 6 to 12 months of anticoagulation
+    - Clinical equipoise about continuing or stopping anticoagulation
+  exclusion:
+    - Contraindication to continued anticoagulation, or a need for ongoing anticoagulation (for example AF, antiphospholipid syndrome)
+    - Dual antiplatelet therapy or aspirin over 165 mg daily
+    - Hemoglobin under 9 g/dL, platelets under 100,000/mm3
+    - Creatinine over 2.5 mg/dL (221 umol/L) or creatinine clearance under 25 mL/min
+    - ALT or AST over 2 times, or bilirubin over 1.5 times, the upper limit of normal
+  checks: [[crcl, ">=", 25], [platelets, ">=", 100]]
+  note: Full exclusion list is in the protocol
+
+"RCT ARISTOTLE for AF 2011":
+  population: AF or flutter with at least one stroke risk factor, apixaban vs warfarin
+  inclusion:
+    - AF or flutter at enrollment, or 2 or more ECG-documented episodes at least 2 weeks apart in the past 12 months
+    - "At least one of: age 75 or older; prior stroke, TIA or systemic embolism; symptomatic heart failure within 3 months or LVEF 40% or less; diabetes; hypertension on treatment"
+  exclusion:
+    - AF from a reversible cause
+    - Moderate or severe mitral stenosis
+    - Another condition needing anticoagulation (for example a prosthetic valve)
+    - Stroke within 7 days
+    - Need for aspirin over 165 mg daily or for aspirin plus clopidogrel
+    - Creatinine over 2.5 mg/dL (221 umol/L) or creatinine clearance under 25 mL/min
+  checks: [[crcl, ">=", 25]]
+
+"RCT ARTESIA for AF 2024":
+  population: Device-detected subclinical AF (6 minutes to 24 hours) with CHA2DS2-VASc 3 or more, apixaban vs aspirin
+  inclusion:
+    - Subclinical AF found by a pacemaker, ICD or implanted monitor, at least one episode of 6 minutes or longer and none longer than 24 hours
+    - CHA2DS2-VASc score 3 or more
+    - Age 55 or older (after a protocol amendment)
+  exclusion:
+    - History of clinical AF
+    - Ongoing indication for oral anticoagulation
+    - Uncorrected major bleeding within 6 months
+    - Creatinine clearance under 25 mL/min
+    - Dual antiplatelet therapy
+  checks: [[cha2ds2vasc, ">=", 3], [crcl, ">=", 25]]
+
+"RCT ASCEND for Prevention 2018":
+  population: Adults with diabetes and no known cardiovascular disease, aspirin 100 mg vs placebo
+  inclusion:
+    - Age 40 or older
+    - Diabetes (any type)
+    - No known cardiovascular disease
+    - Real uncertainty about whether antiplatelet therapy would help
+  exclusion:
+    - Clear indication for, or contraindication to, aspirin
+    - Other significant condition likely to limit adherence over 5 years
+  checks: [[age, ">=", 40]]
+
+"RCT ASPREE for Prevention 2018":
+  population: Community-dwelling older adults without cardiovascular disease, dementia or disability, aspirin 100 mg vs placebo
+  inclusion:
+    - Age 70 or older (65 or older for Black and Hispanic people in the United States)
+    - Living in the community
+  exclusion:
+    - Documented cardiovascular or cerebrovascular disease
+    - Chronic illness likely to limit survival to under 5 years
+    - Dementia, or Modified Mini-Mental State score under 78
+    - High bleeding risk or contraindication to aspirin
+    - Substantial physical disability (severe difficulty in any basic activity of daily living)
+    - Low hemoglobin or high blood pressure (common reasons for exclusion)
+  checks: []
+  note: Full criteria are in supplement Table S1; age 70 is not a check because of the 65 exception
+
+"RCT ATTR-ACT for Cardiac amyloid 2018":
+  population: Transthyretin amyloid cardiomyopathy (wild-type or variant) with heart failure, tafamidis vs placebo
+  inclusion:
+    - Age 18 to 90
+    - Transthyretin amyloid confirmed by biopsy (cardiac or noncardiac), with transthyretin typing if no TTR mutation
+    - Interventricular septum over 12 mm on echo
+    - Heart failure history (at least one HF hospitalization, or volume overload needing a diuretic)
+    - NT-proBNP 600 pg/mL or more
+    - 6-minute walk over 100 m
+  exclusion:
+    - Heart failure not due to transthyretin amyloid
+    - NYHA class IV
+    - Light-chain (AL) amyloidosis
+    - Prior liver or heart transplant
+    - Implanted cardiac device
+    - Prior tafamidis
+    - eGFR under 25
+    - Liver transaminases over 2 times the upper limit of normal
+    - Severe malnutrition (modified BMI under 600)
+  checks: [[age, ">=", 18], [age, "<=", 90], [ntprobnp, ">=", 600], [nyha, "<=", 3], [egfr, ">=", 25]]
+
+"RCT ATTRibute-CM for Cardiac amyloid 2024":
+  population: Transthyretin amyloid cardiomyopathy with heart failure, acoramidis vs placebo
+  inclusion:
+    - Age 18 to 90
+    - "Transthyretin amyloid cardiomyopathy by biopsy with typing, or technetium scintigraphy Perugini grade 2 or more with no monoclonal protein of AL amyloidosis"
+    - "Heart failure: at least one HF hospitalization, volume overload, or HF needing a diuretic"
+    - 6-minute walk 150 m or more on two tests
+    - NT-proBNP 300 pg/mL or more
+    - LV wall thickness 12 mm or more
+  exclusion:
+    - Acute coronary syndrome, coronary revascularization, stroke or TIA within 90 days
+    - Likely heart transplant within a year
+    - AL amyloidosis
+    - ALT or AST over 2 times, or bilirubin 3 times, the upper limit of normal
+    - NT-proBNP 8500 pg/mL or more
+    - eGFR under 15
+    - Tafamidis in the first 12 months
+  checks: [[age, ">=", 18], [age, "<=", 90], [ntprobnp, ">=", 300], [ntprobnp, "<", 8500], [egfr, ">=", 15]]
+  note: Patients with eGFR under 30 were left out of the primary analysis
+
+"RCT AUGUSTUS for Antithrombotic 2019":
+  population: AF with recent acute coronary syndrome or PCI on a P2Y12 inhibitor, apixaban vs VKA and aspirin vs placebo
+  inclusion:
+    - Age 18 or older
+    - AF (prior, persistent, permanent or paroxysmal) with long-term oral anticoagulation planned
+    - Acute coronary syndrome or PCI within 14 days
+    - P2Y12 inhibitor planned for at least 6 months
+  exclusion:
+    - Anticoagulation for another condition (prosthetic valve, VTE, mitral stenosis)
+    - Severe renal insufficiency
+    - History of intracranial hemorrhage
+    - Recent or planned CABG
+    - Coagulopathy or ongoing bleeding
+    - Contraindication to VKA, apixaban, P2Y12 inhibitors or aspirin
+  checks: [[age, ">=", 18]]
+
+"RCT AVATAR for Valves 2022":
+  population: Asymptomatic severe aortic stenosis with normal LV function and a negative exercise test, early surgery vs watchful waiting
+  inclusion:
+    - Severe aortic stenosis
+    - No symptoms, confirmed by a negative exercise test
+  exclusion:
+    - Exertional dyspnea, syncope or presyncope, angina
+    - LVEF under 50%
+    - Peak aortic jet velocity over 5.5 m/s
+    - Aortic regurgitation 3+ or more
+    - Ascending aorta over 5 cm needing replacement
+    - Significant mitral valve disease
+    - Prior cardiac surgery
+    - Any atrial fibrillation, present or past
+    - Severe lung disease
+    - Life expectancy under 3 years
+  checks: [[lvef, ">=", 50]]
+  note: Full exclusion list is in the supplemental methods
+
+"RCT BETAMI-DANBLOCK for Post-MI 2025":
+  population: Acute MI with LVEF 40% or more, long-term beta-blocker vs none
+  inclusion:
+    - Age 18 or older
+    - Acute MI (type 1 in BETAMI; type 1 or 2 in DANBLOCK)
+    - Randomized within 7 days (BETAMI) or 14 days (DANBLOCK) of the MI
+    - LVEF 40% or more (BETAMI) or over 40% (DANBLOCK)
+    - PCI or thrombolysis (BETAMI only)
+  exclusion:
+    - Clinical systolic heart failure or LVEF under 40%
+    - Any condition where a beta-blocker is required or contraindicated
+    - Pregnancy or childbearing potential without contraception
+  checks: [[age, ">=", 18], [lvef, ">=", 40]]
+  note: Library copy is a Wiki Journal Club summary; prior beta-blocker use was allowed
+
+"RCT BPROAD for Hypertension 2025":
+  population: Chinese adults 50 or older with type 2 diabetes, hypertension and raised CV risk, SBP target under 120 vs under 140
+  inclusion:
+    - Age 50 or older
+    - Type 2 diabetes
+    - "Raised SBP: 140 or more on no drugs, or 130-180 on 1 drug, 130-170 on 2, 130-160 on 3, 130-150 on 4"
+    - "One of: clinical CVD over 3 months before (stroke, MI, PCI/CABG, carotid revascularization, PAD revascularization); subclinical CVD (microalbuminuria, artery stenosis, coronary calcium 400 or more, ABI 0.90 or less, LVH); 2 or more risk factors (smoking, BMI 28 or more or large waist, lipid drug or LDL 130 mg/dL or more, HDL under 40 mg/dL, TG 150 mg/dL or more, eGFR 30-59)"
+  exclusion:
+    - Type 1 diabetes
+    - Secondary hypertension
+    - Orthostatic hypotension
+    - CV event (including unstable angina) or procedure within 3 months
+    - Symptomatic heart failure within 6 months or LVEF under 35%
+    - ALT or AST over 2 times the upper limit of normal
+    - "Heavy proteinuria (for example urine albumin/creatinine 600 mg/g or more)"
+    - Polycystic kidney disease or glomerulonephritis
+    - Cancer treated within 2 years, organ transplant, survival under 5 years
+  checks: [[age, ">=", 50], [lvef, ">=", 35], [uacr, "<", 600]]
+  note: Library copy is a Wiki Journal Club summary
+
+"RCT BRIDGE for Antithrombotic 2015":
+  population: AF on warfarin needing an elective procedure, bridging dalteparin vs placebo
+  inclusion:
+    - Age 18 or older
+    - Chronic (permanent or paroxysmal) AF or flutter, including valvular AF
+    - Warfarin for 3 months or longer, INR target 2.0-3.0
+    - Elective surgery or invasive procedure needing warfarin interruption
+    - "At least one CHADS2 risk factor: heart failure or LV dysfunction; hypertension; age 75 or older; diabetes; prior stroke, embolism or TIA"
+  exclusion:
+    - Mechanical heart valve
+    - Stroke, embolism or TIA within 12 weeks
+    - Major bleeding within 6 weeks
+    - Creatinine clearance under 30 mL/min
+    - Platelets under 100,000/mm3
+    - Planned cardiac, intracranial or intraspinal surgery
+  checks: [[age, ">=", 18], [crcl, ">=", 30], [platelets, ">=", 100]]
+
+"RCT CABANA for AF 2019":
+  population: Symptomatic AF in patients 65 or older, or younger with a stroke risk factor, catheter ablation vs drugs
+  inclusion:
+    - "Age 65 or older, or under 65 with at least one stroke risk factor (hypertension, heart failure, prior stroke, diabetes, other heart disease)"
+    - 2 or more episodes of paroxysmal AF, or 1 episode of persistent AF, in the past 6 months
+    - Suitable for catheter ablation or rhythm or rate control drugs
+  exclusion:
+    - Prior left atrial catheter ablation for AF
+    - Failure of 2 or more antiarrhythmic drugs
+  checks: []
+  note: Full criteria are in the supplement (eTable 1)
+
+"RCT CARAVAGGIO for VTE and anticoagulation 2020":
+  population: Adults with cancer and new proximal DVT or PE, apixaban vs dalteparin
+  inclusion:
+    - Adult with cancer (active, or diagnosed within 2 years)
+    - New symptomatic or incidental proximal leg DVT, or PE (segmental or more proximal)
+  exclusion:
+    - Basal-cell or squamous-cell skin cancer only
+    - Primary brain tumor, known brain metastases, or acute leukemia
+    - More than 72 hours of therapeutic heparin or fondaparinux before randomization
+  checks: []
+  note: Most exclusion criteria are in the supplementary appendix
+
+"RCT CARE HF for LVD 2004":
+  population: NYHA III-IV heart failure with LVEF 35% or less and dyssynchrony, CRT plus medical therapy vs medical therapy
+  inclusion:
+    - Age 18 or older
+    - Heart failure for at least 6 weeks
+    - NYHA class III or IV despite standard drugs
+    - LVEF 35% or less
+    - LV end-diastolic dimension 30 mm or more (indexed to height)
+    - QRS 120 ms or more
+    - "If QRS 120-149 ms, two of: aortic pre-ejection delay over 140 ms; interventricular mechanical delay over 40 ms; delayed posterolateral LV wall activation"
+  exclusion:
+    - Major cardiovascular event within 6 weeks
+    - Standard indication for a pacemaker or ICD
+    - Heart failure needing continuous IV therapy
+    - Atrial arrhythmias
+  checks: [[age, ">=", 18], [lvef, "<=", 35], [nyha, ">=", 3]]
+
+"RCT CASTLE AF for AF and CHF 2018":
+  population: Symptomatic AF with HFrEF and an ICD or CRT-D, catheter ablation vs medical therapy
+  inclusion:
+    - Paroxysmal or persistent AF
+    - Antiarrhythmic drugs failed, not tolerated, or declined
+    - NYHA class II, III or IV heart failure
+    - LVEF 35% or less
+    - Implanted ICD or CRT-D with daily remote monitoring
+  exclusion:
+    - Candidate for heart transplant
+    - Planned cardiovascular intervention
+  checks: [[lvef, "<=", 35], [nyha, ">=", 2]]
+  note: Full exclusion list is in the supplementary appendix
+
+"RCT CASTLE-HTx for AF 2023":
+  population: Symptomatic AF with end-stage heart failure referred for transplant or LVAD evaluation, ablation vs medical therapy
+  inclusion:
+    - Referred for heart transplant or LVAD assessment
+    - Symptomatic AF
+    - NYHA class II or higher
+    - LVEF 35% or less
+    - Impaired 6-minute walk
+    - Clinically stable at randomization
+    - Implanted cardiac device with arrhythmia monitoring
+  exclusion: []
+  checks: [[lvef, "<=", 35], [nyha, ">=", 2]]
+  note: Full criteria are in supplement Table S2
+
+"RCT CLEAR Outcomes for Lipids 2023":
+  population: Statin-intolerant adults with or at high risk for cardiovascular disease, bempedoic acid vs placebo
+  inclusion:
+    - Age 18 to 85
+    - "One of: prior cardiovascular event (secondary prevention); high-risk clinical features (primary prevention)"
+    - Unable or unwilling to take statins because of side effects that improved after stopping (statin intolerance), confirmed in writing
+  exclusion: []
+  checks: [[age, ">=", 18], [age, "<=", 85]]
+  note: Very-low-dose statins and other lipid drugs were allowed; full criteria are in the supplementary appendix
+
+"RCT CLOROTIC for Acute HF 2023":
+  population: Chronic heart failure admitted within 24 hours for acute decompensation, hydrochlorothiazide vs placebo added to IV furosemide
+  inclusion:
+    - Age 18 or older
+    - History of chronic heart failure (any cause or ejection fraction)
+    - Hospitalized within the past 24 hours for acute decompensated heart failure
+    - Oral loop diuretic, furosemide 80 to 240 mg daily or equivalent, for at least 1 month before admission
+  exclusion:
+    - Unstable on admission (acute coronary syndrome, cardiogenic shock, ICU admission)
+    - Inotropes (other than digoxin) or any thiazide in the month before admission
+    - Needing renal replacement therapy
+    - Potassium 2.5 mmol/L or less
+    - Sodium 125 mmol/L or less, or symptomatic hyponatremia
+  checks: [[age, ">=", 18], [potassium, ">", 2.5]]
+  note: Any eGFR was allowed
+
+"RCT COAPT for MR 2018":
+  population: HFrEF with symptomatic moderate-to-severe or severe secondary mitral regurgitation not offered surgery, MitraClip plus medical therapy vs medical therapy
+  inclusion:
+    - Age 18 or older
+    - Symptomatic secondary MR, moderate-to-severe or worse, from ischemic or nonischemic cardiomyopathy
+    - On adequate treatment for coronary disease, LV dysfunction, MR and heart failure
+    - NYHA class II or higher
+    - "One of: heart failure hospitalization in the past year; corrected BNP 300 pg/mL or more; corrected NT-proBNP 1500 pg/mL or more"
+    - Heart team decided mitral surgery will not be offered
+    - LVEF 20% to 50%
+    - LV end-systolic dimension 70 mm or less
+    - MitraClip feasible (non-commissural jet, transseptal access)
+  exclusion:
+    - Untreated coronary disease needing revascularization
+    - CABG, PCI or TAVR within 30 days
+    - Aortic or tricuspid valve disease needing surgery or intervention
+    - COPD on home oxygen or chronic steroids
+    - Stroke within 30 days; severe symptomatic carotid stenosis or carotid procedure within 30 days
+    - ACC/AHA stage D heart failure
+    - PA systolic pressure over 70 mmHg (unless reversible with vasodilators)
+    - Hypertrophic, restrictive, infiltrative or constrictive heart disease, or other structural cause of HF besides dilated cardiomyopathy
+    - Hemodynamic instability, cardiogenic shock, inotropes or mechanical support
+    - Moderate or severe RV dysfunction with right-sided heart failure
+    - CRT or CRT-D implanted within 30 days
+    - Mitral valve area under 4.0 cm2
+    - Life expectancy under 1 year; heart transplant status 1 or prior transplant
+  checks: [[age, ">=", 18], [lvef, ">=", 20], [lvef, "<=", 50], [nyha, ">=", 2]]
+  note: Library copy is a Wiki Journal Club summary
+
+"RCT COLCOT for CAD and ACS 2019":
+  population: Adults within 30 days of MI, colchicine 0.5 mg daily vs placebo
+  inclusion:
+    - Adult
+    - MI within 30 days
+    - Planned PCI completed
+    - Treated per guidelines including intensive statin
+  exclusion:
+    - Severe heart failure or LVEF under 35%
+    - Stroke within 3 months
+    - Type 2 index MI
+    - CABG within 3 years or planned
+    - Non-skin cancer within 3 years
+    - Inflammatory bowel disease or chronic diarrhea
+    - Neuromuscular disease or persistent CK over 3 times the upper limit of normal
+    - Significant persistent blood count abnormality
+    - Creatinine over 2 times the upper limit of normal
+    - Severe liver disease
+    - Drug or alcohol abuse
+    - Current or planned long-term systemic steroids
+    - Sensitivity to colchicine
+  checks: [[lvef, ">=", 35]]
+
+"RCT COMPASS for Antithrombotic 2017":
+  population: Stable coronary or peripheral artery disease, rivaroxaban 2.5 mg twice daily plus aspirin vs rivaroxaban 5 mg vs aspirin
+  inclusion:
+    - Coronary artery disease, peripheral artery disease, or both
+    - "If coronary disease and under 65: atherosclerosis in 2 or more vascular beds, or 2 or more of: current smoking; diabetes; eGFR under 60; heart failure; nonlacunar ischemic stroke at least 1 month ago"
+  exclusion:
+    - High bleeding risk
+    - Recent stroke, or prior hemorrhagic or lacunar stroke
+    - Severe heart failure
+    - eGFR under 15
+    - Need for dual antiplatelet therapy, anticoagulation or other antithrombotic therapy
+    - Non-cardiovascular condition with poor prognosis
+  checks: [[egfr, ">=", 15]]
+  note: Coronary and peripheral disease definitions are in the supplementary appendix
+
+"RCT COMPLETE for CAD and ACS 2019":
+  population: STEMI with multivessel disease after successful culprit PCI, complete revascularization vs culprit-only
+  inclusion:
+    - STEMI with successful culprit-lesion PCI, randomized within 72 hours
+    - "At least one significant nonculprit lesion suitable for PCI in a vessel 2.5 mm or larger: 70% or more stenosis, or 50-69% with FFR 0.80 or less"
+  exclusion:
+    - Plan to revascularize a nonculprit lesion already made before randomization
+    - Planned surgical revascularization
+    - Prior CABG
+  checks: []
+  note: Full criteria are in supplement Table S1
+
+"RCT CONSENSUS for CHF 1987":
+  population: NYHA class IV heart failure, enalapril vs placebo
+  inclusion:
+    - NYHA class IV heart failure
+    - On diuretics and digitalis
+    - Enlarged heart on chest X-ray (over 600 mL/m2 in men, over 550 mL/m2 in women)
+  exclusion:
+    - Acute pulmonary edema
+    - Hemodynamically important aortic or mitral stenosis
+    - MI within 2 months
+    - Unstable angina
+    - Planned cardiac surgery
+    - Right heart failure from lung disease
+    - Creatinine over 3.4 mg/dL (300 umol/L)
+  checks: [[nyha, ">=", 4]]
+  note: Library copy is a Wiki Journal Club summary
+
+"RCT COPERNICUS for HFrEF 2001":
+  population: Severe chronic heart failure (symptoms at rest or minimal exertion, LVEF under 25%), carvedilol vs placebo
+  inclusion:
+    - Ischemic or nonischemic cardiomyopathy
+    - Dyspnea or fatigue at rest or minimal exertion for at least 2 months
+    - LVEF under 25%
+    - On diuretics (euvolemic) and an ACE inhibitor or ARB unless not tolerated
+  exclusion:
+    - Heart failure from uncorrected primary valve disease or reversible cardiomyopathy
+    - Heart transplant done or likely
+    - Severe primary lung, kidney or liver disease
+    - Contraindication to beta-blockers
+    - Coronary revascularization, acute MI or stroke, or sustained VT or VF within 2 months
+    - Alpha-blocker, calcium-channel blocker or class I antiarrhythmic within 4 weeks; beta-blocker within 2 months
+    - IV inotropes or vasodilators within 4 days; needing ICU or continued inpatient care
+    - Systolic BP under 85 mmHg
+    - Heart rate under 68 bpm
+    - Creatinine over 2.8 mg/dL (247.5 umol/L)
+    - Potassium under 3.5 or over 5.2 mmol/L
+  checks: [[lvef, "<", 25], [sbp, ">=", 85], [hr, ">=", 68], [potassium, ">=", 3.5], [potassium, "<=", 5.2]]
+
+"RCT COURAGE for Chronic coronary disease 2007":
+  population: Stable coronary artery disease with ischemia, PCI plus optimal medical therapy vs optimal medical therapy
+  inclusion:
+    - Stable coronary disease, or CCS class IV angina that stabilized with medical therapy
+    - "One of: 70% or more stenosis of a proximal coronary artery with objective ischemia (ECG changes or inducible ischemia); 80% or more stenosis with classic angina"
+  exclusion:
+    - Persistent CCS class IV angina
+    - Markedly positive stress test (major ST depression or hypotension in Bruce stage 1)
+    - Refractory heart failure or cardiogenic shock
+    - Ejection fraction under 30%
+    - Revascularization within 6 months
+    - Coronary anatomy unsuitable for PCI
+  checks: [[lvef, ">=", 30]]
+  note: Detailed criteria are in the supplementary appendix
+
+"RCT CREDENCE for Cardiometabolic 2019":
+  population: Type 2 diabetes with albuminuric chronic kidney disease, canagliflozin vs placebo
+  inclusion:
+    - Age 30 or older
+    - Type 2 diabetes with HbA1c 6.5% to 12.0%
+    - eGFR 30 to under 90
+    - Urine albumin/creatinine over 300 to 5000 mg/g
+    - Stable maximum or tolerated dose of ACE inhibitor or ARB for at least 4 weeks
+  exclusion:
+    - ACE inhibitor plus ARB together, direct renin inhibitor, or mineralocorticoid-receptor antagonist
+    - Suspected nondiabetic kidney disease or type 1 diabetes
+    - Immunosuppression for kidney disease
+    - Prior dialysis or kidney transplant
+  checks: [[age, ">=", 30], [hba1c, ">=", 6.5], [hba1c, "<=", 12.0], [egfr, ">=", 30], [egfr, "<", 90], [uacr, ">", 300], [uacr, "<=", 5000]]
+
+"RCT CULPRIT-SHOCK for AMI 2017":
+  population: Acute MI with cardiogenic shock and multivessel disease, culprit-only PCI vs immediate multivessel PCI
+  inclusion:
+    - Acute MI with cardiogenic shock
+    - "Shock: SBP under 90 mmHg over 30 minutes or catecholamines needed, pulmonary congestion, and poor organ perfusion (altered mental state, cold skin, urine under 30 mL/h, or lactate over 2.0 mmol/L)"
+    - Early PCI planned
+    - Multivessel disease (2 or more major vessels with over 70% stenosis) with an identifiable culprit lesion
+  exclusion:
+    - Resuscitation over 30 minutes, no intrinsic heart action, or likely severe brain injury with fixed dilated pupils
+    - Need for urgent CABG
+    - Single-vessel disease
+    - Mechanical cause of shock, or noncardiogenic shock
+    - Shock onset over 12 hours before randomization
+    - Age over 90
+    - Massive pulmonary embolism
+    - Creatinine clearance under 30 mL/min
+    - Other severe disease with life expectancy under 6 months
+  checks: [[age, "<=", 90], [crcl, ">=", 30]]
+
+"RCT DANGER SHOCK for cardiogenic shock 2024":
+  population: STEMI with cardiogenic shock, microaxial flow pump (Impella CP) plus standard care vs standard care
+  inclusion:
+    - Age 18 or older
+    - STEMI
+    - "Cardiogenic shock: SBP under 100 mmHg or needing vasopressors, lactate 2.5 mmol/L or more, and LVEF under 45%"
+  exclusion:
+    - Out-of-hospital cardiac arrest, still comatose on arrival to the cath lab
+    - Overt right ventricular failure
+  checks: [[age, ">=", 18], [lvef, "<", 45]]
+  note: Full criteria are in the supplementary appendix
+
+"RCT DANISH for HFrEF 2016":
+  population: Symptomatic nonischemic systolic heart failure, ICD vs no ICD (CRT given as indicated)
+  inclusion:
+    - "NYHA class II or III (class IV if CRT planned)"
+    - Nonischemic systolic heart failure, LVEF 35% or less (measured after ACE inhibitor or ARB and beta-blocker titrated)
+    - NT-proBNP over 200 pg/mL
+  exclusion:
+    - Permanent AF with resting heart rate over 100 bpm
+    - Kidney failure on dialysis
+  checks: [[lvef, "<=", 35], [nyha, ">=", 2], [ntprobnp, ">", 200]]
+  note: One or two coronary stenoses were allowed; full criteria are in the supplementary appendix
+
+"RCT DAPA-CKD for Cardiometabolic 2020":
+  population: Chronic kidney disease with albuminuria, with or without type 2 diabetes, dapagliflozin vs placebo
+  inclusion:
+    - Adult, with or without type 2 diabetes
+    - eGFR 25 to 75
+    - Urine albumin/creatinine 200 to 5000 mg/g
+    - Stable dose of ACE inhibitor or ARB for at least 4 weeks
+  exclusion:
+    - Type 1 diabetes
+    - Polycystic kidney disease, lupus nephritis, or ANCA vasculitis
+    - Immunotherapy for kidney disease within 6 months
+  checks: [[egfr, ">=", 25], [egfr, "<=", 75], [uacr, ">=", 200], [uacr, "<=", 5000]]
+  note: Full criteria are in the supplementary appendix
+
+"RCT DAPA-HF for HFrEF 2019":
+  population: HFrEF (NYHA II-IV, LVEF 40% or less) with or without diabetes, dapagliflozin vs placebo
+  inclusion:
+    - Age 18 or older
+    - LVEF 40% or less
+    - NYHA class II, III or IV
+    - "NT-proBNP 600 pg/mL or more (400 or more if HF hospitalization within 12 months; 900 or more if AF or flutter on the ECG)"
+    - On standard HF drugs (ACE inhibitor, ARB or sacubitril-valsartan plus a beta-blocker) and devices unless not tolerated
+  exclusion:
+    - Recent SGLT2 inhibitor use or intolerance
+    - Type 1 diabetes
+    - Symptomatic hypotension or systolic BP under 95 mmHg
+    - eGFR under 30 or rapidly declining kidney function
+  checks: [[age, ">=", 18], [lvef, "<=", 40], [nyha, ">=", 2], [ntprobnp, ">=", 400], [sbp, ">=", 95], [egfr, ">=", 30]]
+
+"RCT DAPA-MI for Post-MI 2023":
+  population: Acute MI with impaired LV function, without diabetes or chronic heart failure, dapagliflozin vs placebo
+  inclusion:
+    - Age 18 or older, clinically stable
+    - Hospitalized for acute MI (STEMI or NSTEMI)
+    - "Regional or global LV systolic impairment on imaging, or Q-wave MI on ECG if no imaging"
+    - Randomized during the MI admission or within 10 days
+  exclusion:
+    - Diabetes
+    - Chronic symptomatic heart failure with HF hospitalization in the past year and LVEF 40% or less
+    - Taking an SGLT2 inhibitor, or an indication for one
+  checks: [[age, ">=", 18]]
+  note: Full criteria are in supplement Table S1
+
+"RCT DECLARE-TIMI 58 for Cardiometabolic 2019":
+  population: Type 2 diabetes with established atherosclerotic disease or multiple risk factors, dapagliflozin vs placebo
+  inclusion:
+    - Age 40 or older
+    - Type 2 diabetes with HbA1c 6.5% to under 12.0%
+    - Creatinine clearance 60 mL/min or more
+    - "One of: established atherosclerotic cardiovascular disease; multiple risk factors (men 55 or older or women 60 or older with hypertension, LDL over 130 mg/dL (3.36 mmol/L) or lipid drugs, or tobacco use)"
+  exclusion: []
+  checks: [[age, ">=", 40], [hba1c, ">=", 6.5], [hba1c, "<", 12.0], [crcl, ">=", 60]]
+  note: Full criteria are in supplement Section C
+
+"RCT DELIVER for HFpEF and HFmrEF 2022":
+  population: Heart failure with LVEF over 40%, dapagliflozin vs placebo
+  inclusion:
+    - Age 40 or older
+    - Stabilized heart failure, with or without type 2 diabetes, outpatient or hospitalized
+    - LVEF over 40% now (an earlier LVEF of 40% or less was allowed)
+    - Structural heart disease
+    - Raised natriuretic peptide
+  exclusion: []
+  checks: [[age, ">=", 40], [lvef, ">", 40]]
+  note: Natriuretic peptide thresholds and exclusions are in supplement Table S1, not in the library text
+
+"RCT EARLY-AF for AF 2021":
+  population: Symptomatic AF not yet treated with rhythm-control drugs, first-line cryoballoon ablation vs antiarrhythmic drugs
+  inclusion:
+    - Age over 18
+    - Symptomatic AF with at least one ECG-documented episode within 24 months
+  exclusion:
+    - Prior regular use of a class I or III antiarrhythmic drug at therapeutic dose (past brief, low-dose or remote use allowed)
+    - Prior antiarrhythmic drug failure
+  checks: [[age, ">", 18]]
+  note: Further criteria are in supplement Table S1
+
+"RCT EAST-AFNET 4 for AF 2020":
+  population: AF diagnosed within 1 year with cardiovascular conditions, early rhythm control vs usual care
+  inclusion:
+    - Age 18 or older
+    - AF diagnosed 12 months or less before enrollment
+    - "One of: age over 75; prior TIA or stroke; two of: age over 65, female sex, heart failure, hypertension, diabetes, severe coronary disease, CKD stage 3 or 4 (eGFR 15-59), LV hypertrophy (septum over 15 mm)"
+  exclusion: []
+  checks: [[age, ">=", 18]]
+
+"RCT ECLS-SHOCK for Shock 2023":
+  population: Acute MI with cardiogenic shock and planned early revascularization, ECLS vs medical therapy
+  inclusion:
+    - Age 18 to 80
+    - Acute MI with cardiogenic shock and planned early PCI or CABG
+    - "Shock: SBP under 90 mmHg over 30 minutes or catecholamines needed; lactate over 3 mmol/L; and poor organ perfusion (altered mental status, cold skin, or urine under 30 mL/h)"
+  exclusion:
+    - CPR over 45 minutes before randomization
+    - Mechanical cause of shock
+    - Severe peripheral artery disease preventing ECLS cannulas
+  checks: [[age, ">=", 18], [age, "<=", 80]]
+
+"RCT EINSTEIN-CHOICE for VTE and anticoagulation 2017":
+  population: VTE treated 6 to 12 months with equipoise about continuing, rivaroxaban 20 or 10 mg vs aspirin 100 mg
+  inclusion:
+    - Age 18 or older
+    - Objectively confirmed symptomatic proximal DVT or PE
+    - Anticoagulated for 6 to 12 months without an interruption over 7 days
+  exclusion:
+    - Contraindication to continued anticoagulation
+    - Need for extended full-dose anticoagulation or antiplatelet therapy
+    - Creatinine clearance under 30 mL/min
+    - Liver disease with coagulopathy
+  checks: [[age, ">=", 18], [crcl, ">=", 30]]
+  note: Full list is in the supplementary appendix
+
+"RCT EINSTEIN-PE for VTE and anticoagulation 2012":
+  population: Acute symptomatic PE, rivaroxaban vs enoxaparin then VKA
+  inclusion:
+    - Adult
+    - Acute symptomatic objectively confirmed PE, with or without DVT
+  exclusion:
+    - Over 48 hours of therapeutic heparin or fondaparinux, or more than one VKA dose before randomization
+    - Thrombectomy, vena cava filter, or fibrinolysis for this episode
+    - Another indication for a VKA
+    - Creatinine clearance under 30 mL/min
+    - Significant liver disease or ALT over 3 times the upper limit of normal
+    - Bacterial endocarditis
+    - Active bleeding or high bleeding risk
+    - BP over 180 systolic or over 110 diastolic
+    - Pregnancy, breastfeeding, or childbearing potential without contraception
+    - Strong CYP3A4 inhibitor or inducer
+    - Life expectancy under 3 months
+  checks: [[crcl, ">=", 30], [sbp, "<=", 180], [dbp, "<=", 110]]
+
+"RCT ELAN for AF 2023":
+  population: AF with acute ischemic stroke, early vs later start of a DOAC
+  inclusion:
+    - Atrial fibrillation
+    - Acute ischemic stroke confirmed on CT or MRI
+  exclusion:
+    - Confluent parenchymal hematoma in the infarct, or intracranial hemorrhage away from it (petechial bleeding allowed)
+  checks: []
+  note: Detailed criteria are in the protocol, not in the library
+
+"RCT EMPA-KIDNEY for Cardiometabolic 2023":
+  population: Chronic kidney disease at risk of progression, with or without diabetes, empagliflozin vs placebo
+  inclusion:
+    - Adult, with or without diabetes
+    - "One of: eGFR 20 to under 45 (any albuminuria); eGFR 45 to under 90 with urine albumin/creatinine 200 mg/g or more"
+    - On a single RAS inhibitor at a suitable dose, unless not indicated or not tolerated
+  exclusion:
+    - Polycystic kidney disease
+    - Kidney transplant
+  checks: [[egfr, ">=", 20], [egfr, "<", 90]]
+  note: Full criteria are in the protocol
+
+"RCT EMPA-REG OUTCOME for Cardiometabolic 2015":
+  population: Type 2 diabetes with established cardiovascular disease, empagliflozin 10 or 25 mg vs placebo
+  inclusion:
+    - Age 18 or older
+    - Type 2 diabetes
+    - Established cardiovascular disease
+    - "HbA1c 7.0% to 9.0% if on no glucose-lowering drug for 12 weeks; 7.0% to 10.0% if on stable glucose-lowering therapy for 12 weeks"
+    - BMI 45 or less
+    - eGFR 30 or more
+  exclusion: []
+  checks: [[age, ">=", 18], [hba1c, ">=", 7.0], [hba1c, "<=", 10.0], [bmi, "<=", 45], [egfr, ">=", 30]]
+  note: Cardiovascular disease definition and exclusions are in supplement Sections C and D
+
+"RCT EMPACT-MI for Post-MI 2024":
+  population: Acute MI with new LV dysfunction or congestion, without prior heart failure, empagliflozin vs placebo
+  inclusion:
+    - Age 18 or older
+    - Hospitalized for acute MI, randomized within 14 days
+    - "One of: new LVEF under 45%; congestion treated during the admission"
+    - "At least one of: age 65 or older; new LVEF under 35%; prior MI; AF; type 2 diabetes; eGFR under 60; raised natriuretic peptide or uric acid; raised PA or RV systolic pressure; 3-vessel disease; peripheral artery disease; no revascularization for this MI"
+  exclusion:
+    - Prior diagnosis of heart failure
+    - Taking or planning to take an SGLT2 inhibitor
+  checks: [[age, ">=", 18]]
+  note: Full list is in the supplementary appendix
+
+"RCT EMPEROR-Preserved for HFpEF and HFmrEF 2021":
+  population: NYHA II-IV heart failure with LVEF over 40%, empagliflozin vs placebo
+  inclusion:
+    - Age 18 or older
+    - NYHA class II to IV chronic heart failure
+    - LVEF over 40%
+    - "NT-proBNP over 300 pg/mL (over 900 pg/mL with AF)"
+  exclusion:
+    - Another disorder likely to change the clinical course apart from heart failure
+    - Condition that risks safety or limits participation
+  checks: [[age, ">=", 18], [lvef, ">", 40], [nyha, ">=", 2], [ntprobnp, ">", 300]]
+  note: Key criteria are in the supplementary appendix
+
+"RCT EMPEROR-Reduced for HFrEF 2020":
+  population: NYHA II-IV heart failure with LVEF 40% or less and raised NT-proBNP, empagliflozin vs placebo
+  inclusion:
+    - Age 18 or older
+    - NYHA class II, III or IV chronic heart failure
+    - LVEF 40% or less
+    - "NT-proBNP: 600 pg/mL or more if LVEF 30% or less; 1000 or more if LVEF 31-35%; 2500 or more if LVEF 36-40%; doubled with AF"
+    - On appropriate heart failure therapy
+  exclusion: []
+  checks: [[age, ">=", 18], [lvef, "<=", 40], [nyha, ">=", 2], [ntprobnp, ">=", 600]]
+  note: Key criteria are in the supplementary appendix
+
+"RCT EMPHASIS-HF for HFrEF 2011":
+  population: Mild (NYHA II) HFrEF, eplerenone vs placebo
+  inclusion:
+    - Age 55 or older
+    - NYHA class II
+    - "LVEF 30% or less, or 31-35% with QRS over 130 ms"
+    - On an ACE inhibitor, ARB or both, and a beta-blocker at target or maximum tolerated dose
+    - "One of: cardiovascular hospitalization within 6 months; BNP 250 pg/mL or more; NT-proBNP 500 pg/mL or more (men) or 750 pg/mL or more (women)"
+  exclusion:
+    - Acute MI
+    - NYHA class III or IV
+    - Potassium over 5.0 mmol/L
+    - eGFR under 30
+    - Need for a potassium-sparing diuretic
+  checks: [[age, ">=", 55], [lvef, "<=", 35], [nyha, "==", 2], [potassium, "<=", 5.0], [egfr, ">=", 30]]
+
+"RCT EMPULSE for Acute HF 2022":
+  population: Patients hospitalized for acute heart failure (new or worsening chronic, any LVEF), empagliflozin started once stable vs placebo
+  inclusion:
+    - Hospitalized for acute heart failure, de novo or worsening chronic, any ejection fraction
+    - Clinically stable at randomization (median 3 days after admission)
+  exclusion: []
+  checks: []
+  note: Detailed criteria are not in the library text
+
+"RCT ENGAGE AF-TIMI 48 for AF 2013":
+  population: AF at moderate-to-high stroke risk, edoxaban 60 or 30 mg vs warfarin
+  inclusion:
+    - Atrial fibrillation
+    - CHADS2 score 2 or more (randomization groups were 2-3 and 4-6)
+  exclusion:
+    - AF from a reversible cause
+    - Creatinine clearance under 30 mL/min
+    - High bleeding risk
+    - Dual antiplatelet therapy
+    - Moderate-to-severe mitral stenosis
+    - Another indication for anticoagulation
+    - Acute coronary syndrome, coronary revascularization or stroke within 30 days
+  checks: [[crcl, ">=", 30]]
+  note: Inclusion criteria are not stated in the library text; CHADS2 2 or more is inferred from the randomization strata
+
+"RCT ENVISAGE-TAVI AF for Valves 2021":
+  population: AF after successful TAVR, edoxaban vs VKA
+  inclusion:
+    - Age 18 or older
+    - Successful TAVR for severe aortic stenosis
+    - AF (prevalent or new) lasting over 30 seconds
+  exclusion:
+    - Conditions with high bleeding risk
+  checks: [[age, ">=", 18]]
+  note: Exclusions are in supplement Table S1
+
+"RCT EVOLVED for Valves 2024":
+  population: Asymptomatic severe aortic stenosis with myocardial fibrosis on cardiac MRI, early valve replacement vs watchful waiting
+  inclusion:
+    - Age 18 or older
+    - "Severe aortic stenosis: peak velocity 4.0 m/s or more, or 3.5 m/s or more with indexed valve area under 0.6 cm2/m2"
+    - No symptoms from aortic stenosis
+    - "Screening: high-sensitivity troponin I 6 ng/L or more, or LVH on ECG"
+    - Myocardial fibrosis on gadolinium cardiac MRI
+  exclusion:
+    - Symptoms from aortic stenosis
+    - LVEF under 50%
+    - Severe aortic or mitral regurgitation
+    - eGFR under 30
+    - Cannot have MRI
+    - Unfit for surgery or TAVI
+  checks: [[age, ">=", 18], [lvef, ">=", 50], [egfr, ">=", 30]]
+
+"RCT EXCEL for Chronic coronary disease 2016":
+  population: Left main coronary disease with low or intermediate anatomical complexity, PCI vs CABG
+  inclusion:
+    - "Left main stenosis 70% or more visually, or 50% to under 70% if hemodynamically significant"
+    - Heart team agrees the patient suits either PCI or CABG
+    - SYNTAX score 32 or lower
+  exclusion: []
+  checks: []
+  note: Full criteria are in supplement Table S1
+
+"RCT Evolut Low Risk for Valves 2019":
+  population: Severe aortic stenosis at low surgical risk, TAVR vs surgery
+  inclusion:
+    - "Severe aortic stenosis: valve area 1.0 cm2 or less (or index 0.6 cm2/m2 or less), mean gradient 40 mmHg or more, or peak velocity 4.0 m/s or more"
+    - Anatomy suitable for TAVR or surgery
+    - Predicted 30-day surgical mortality 3% or less (heart team)
+  exclusion:
+    - Candidate for a mechanical valve
+  checks: []
+  note: Full criteria, including those for asymptomatic patients, are in supplement Table S3
+
+"RCT FAME 3 for Chronic coronary disease 2022":
+  population: Three-vessel coronary disease (not left main), FFR-guided PCI vs CABG
+  inclusion:
+    - Three-vessel disease, 50% or more stenosis in each major vessel or major branch, not involving the left main
+    - Heart team agrees PCI or CABG are both possible
+  exclusion:
+    - Recent STEMI
+    - Cardiogenic shock
+    - LVEF under 30%
+  checks: [[lvef, ">=", 30]]
+  note: Full list is in supplement Table S1
+
+"RCT FAME for Chronic coronary disease 2009":
+  population: Multivessel coronary disease needing PCI, FFR-guided vs angiography-guided PCI
+  inclusion:
+    - 50% or more stenosis in at least 2 of the 3 major coronary arteries
+    - PCI indicated
+    - "Prior STEMI allowed if at least 5 days before; NSTEMI allowed earlier if peak CK under 1000 U/L"
+  exclusion:
+    - Significant left main disease
+    - Prior CABG
+    - Cardiogenic shock
+    - Extremely tortuous or calcified coronary arteries
+    - Life expectancy under 2 years
+    - Contraindication to drug-eluting stents
+    - Pregnancy
+  checks: []
+
+"RCT FIDELIO-DKD for Cardiometabolic 2020":
+  population: Type 2 diabetes with chronic kidney disease (mostly stage 3-4 with severe albuminuria), finerenone vs placebo
+  inclusion:
+    - Age 18 or older
+    - Type 2 diabetes
+    - On maximum tolerated labeled dose of an ACE inhibitor or ARB
+    - "One of: urine albumin/creatinine 30 to under 300 mg/g with eGFR 25 to under 60 and diabetic retinopathy; urine albumin/creatinine 300 to 5000 mg/g with eGFR 25 to under 75"
+    - Potassium 4.8 mmol/L or less
+  exclusion: []
+  checks: [[age, ">=", 18], [egfr, ">=", 25], [egfr, "<", 75], [uacr, ">=", 30], [uacr, "<=", 5000], [potassium, "<=", 4.8]]
+  note: Full criteria are in the supplementary appendix
+
+"RCT FIGARO-DKD for Cardiometabolic 2021":
+  population: Type 2 diabetes with chronic kidney disease (stage 2-4 moderate albuminuria or stage 1-2 severe albuminuria), finerenone vs placebo
+  inclusion:
+    - Age 18 or older
+    - Type 2 diabetes
+    - On maximum tolerated labeled dose of an ACE inhibitor or ARB
+    - "One of: urine albumin/creatinine 30 to under 300 mg/g with eGFR 25 to 90; urine albumin/creatinine 300 to 5000 mg/g with eGFR 60 or more"
+    - Potassium 4.8 mmol/L or less
+  exclusion:
+    - Urine albumin/creatinine 300 to 5000 mg/g with eGFR 25 to under 60 (the FIDELIO-DKD group)
+    - Symptomatic HFrEF with a class 1A indication for an MRA
+  checks: [[age, ">=", 18], [egfr, ">=", 25], [uacr, ">=", 30], [uacr, "<=", 5000], [potassium, "<=", 4.8]]
+
+"RCT FIRE for CAD and ACS 2023":
+  population: Patients 75 or older with MI and multivessel disease after culprit PCI, physiology-guided complete vs culprit-only revascularization
+  inclusion:
+    - Age 75 or older
+    - Admitted with STEMI or NSTEMI
+    - Successful culprit-lesion PCI
+    - At least one nonculprit lesion, vessel 2.5 mm or more, stenosis 50-99%
+  exclusion:
+    - No clear culprit lesion
+    - Nonculprit lesion in the left main
+    - Planned or prior CABG
+    - Life expectancy under 1 year
+  checks: [[age, ">=", 75]]
+  note: Detailed lists are in the supplementary appendix
+
+"RCT FOURIER for Lipids 2017":
+  population: Atherosclerotic cardiovascular disease with LDL 70 mg/dL or more on statin, evolocumab vs placebo
+  inclusion:
+    - Age 40 to 85
+    - Clinical atherosclerotic disease (prior MI, nonhemorrhagic stroke, or symptomatic peripheral artery disease) plus other high-risk features
+    - "Fasting LDL 70 mg/dL (1.8 mmol/L) or more, or non-HDL 100 mg/dL (2.6 mmol/L) or more"
+    - On optimized lipid therapy, at least atorvastatin 20 mg or equivalent, with or without ezetimibe
+  exclusion: []
+  checks: [[age, ">=", 40], [age, "<=", 85]]
+  note: Full criteria, including the high-risk features, are in the supplementary appendix; LDL or non-HDL is an either-or, so neither is a check
+
+"RCT FRAIL-AF for AF 2023":
+  population: Frail older patients with AF on VKA, switch to a DOAC vs continue VKA
+  inclusion:
+    - Age 75 or older
+    - AF managed on INR-guided VKA by a Dutch thrombosis service
+    - Groningen Frailty Indicator score 3 or more
+    - Willing to switch to a DOAC
+  exclusion:
+    - Valvular AF (mechanical valve or severe mitral stenosis)
+    - eGFR under 30
+  checks: [[age, ">=", 75], [egfr, ">=", 30]]
+
+"RCT FREEDOM for Chronic coronary disease 2012":
+  population: Diabetes with multivessel coronary disease, PCI with drug-eluting stents vs CABG
+  inclusion:
+    - Diabetes
+    - Multivessel coronary artery disease
+  exclusion: []
+  checks: []
+  note: Detailed criteria are not in the library text
+
+"RCT GALACTIC-HF for HFrEF 2021":
+  population: Symptomatic chronic HFrEF with recent worsening, omecamtiv mecarbil vs placebo
+  inclusion:
+    - Age 18 to 85
+    - NYHA class II, III or IV
+    - LVEF 35% or less
+    - Hospitalized for heart failure now, or urgent visit or HF hospitalization within 1 year
+    - "NT-proBNP 400 pg/mL or more or BNP 125 pg/mL or more (with AF or flutter: NT-proBNP 1200 or more, BNP 375 or more)"
+    - On guideline drug and device therapy
+  exclusion:
+    - Hemodynamic instability needing mechanical support or IV drugs
+    - Systolic BP under 85 mmHg
+    - eGFR under 20
+    - Recent acute coronary syndrome or cardiovascular procedure, or one planned
+  checks: [[age, ">=", 18], [age, "<=", 85], [lvef, "<=", 35], [nyha, ">=", 2], [sbp, ">=", 85], [egfr, ">=", 20]]
+
+"RCT GALILEO for Valves 2020":
+  population: Successful TAVR without an indication for anticoagulation, rivaroxaban 10 mg (plus aspirin for 3 months) vs antiplatelet therapy
+  inclusion:
+    - Age 18 or older
+    - Successful TAVR for aortic stenosis
+  exclusion:
+    - Established indication for long-term anticoagulation
+    - Absolute indication for dual antiplatelet therapy
+  checks: [[age, ">=", 18]]
+
+"RCT HEART-FID for HFrEF 2023":
+  population: HFrEF with iron deficiency, ferric carboxymaltose vs placebo
+  inclusion:
+    - Age 18 or older
+    - Heart failure with LVEF 40% or less
+    - Hemoglobin over 9.0 g/dL and under 13.5 g/dL (women) or under 15.0 g/dL (men)
+    - "Iron deficiency: ferritin under 100 ng/mL, or 100-300 ng/mL with transferrin saturation under 20%"
+    - "One of: HF hospitalization within 12 months; raised natriuretic peptide"
+  exclusion: []
+  checks: [[age, ">=", 18], [lvef, "<=", 40], [hb, ">", 90], [ferritin, "<=", 300]]
+  note: Hemoglobin check is in g/L; detailed criteria are in the supplementary appendix
+
+"RCT HOPE-3 for Lipids 2016":
+  population: Intermediate-risk people without cardiovascular disease, rosuvastatin 10 mg vs placebo (and candesartan-HCTZ vs placebo)
+  inclusion:
+    - "Men 55 or older or women 65 or older with at least one of: raised waist-to-hip ratio; low HDL; current or recent smoking; dysglycemia; family history of premature coronary disease; mild kidney dysfunction"
+    - Or women 60 or older with at least two of those risk factors
+  exclusion:
+    - Cardiovascular disease
+    - A clear indication for, or contraindication to, statins, ARBs, ACE inhibitors or thiazides
+  checks: []
+  note: Eligibility details are in supplement Table S2
+
+"RCT Hokusai-VTE for VTE and anticoagulation 2013":
+  population: Acute DVT or PE after initial heparin, edoxaban vs warfarin
+  inclusion:
+    - Age 18 or older
+    - Acute symptomatic DVT of the popliteal, femoral or iliac veins, or acute symptomatic PE
+  exclusion:
+    - Contraindication to heparin or warfarin
+    - Over 48 hours of therapeutic heparin, or more than one VKA dose
+    - Cancer with long-term LMWH planned
+    - Another indication for warfarin
+    - Aspirin over 100 mg daily or dual antiplatelet therapy
+    - Creatinine clearance under 30 mL/min
+  checks: [[age, ">=", 18], [crcl, ">=", 30]]
+  note: Full exclusion list is in the protocol
+
+"RCT IAMI for Prevention 2021":
+  population: Recent MI or high-risk coronary disease, influenza vaccine vs placebo
+  inclusion:
+    - Age 18 or older
+    - STEMI or NSTEMI with coronary angiography or PCI done
+    - Stable coronary disease if 75 or older with one more risk factor (added during the trial)
+  exclusion:
+    - Influenza vaccine this season, or planning to get it
+  checks: [[age, ">=", 18]]
+  note: Other exclusions are in the data supplement
+
+"RCT ICAP for Pericarditis 2013":
+  population: First episode of acute pericarditis, colchicine vs placebo added to aspirin or ibuprofen
+  inclusion:
+    - Age 18 or older
+    - First episode of acute pericarditis (idiopathic, viral, after cardiac injury, or connective-tissue disease)
+    - "At least 2 of: typical pleuritic chest pain; pericardial rub; widespread ST elevation or PR depression; new or worse pericardial effusion"
+  exclusion:
+    - Tuberculous, cancer-related or purulent pericarditis
+    - Severe liver disease or transaminases over 1.5 times the upper limit of normal
+    - Creatinine over 2.5 mg/dL (221 umol/L)
+    - Skeletal myopathy or raised CK
+    - Blood dyscrasia
+    - Inflammatory bowel disease
+    - Colchicine intolerance or current use
+    - Life expectancy 18 months or less
+  checks: [[age, ">=", 18]]
+
+"RCT IMPROVE-IT for Lipids 2015":
+  population: Acute coronary syndrome within 10 days, simvastatin plus ezetimibe vs simvastatin alone
+  inclusion:
+    - Age 50 or older
+    - Hospitalized for acute coronary syndrome (MI or high-risk unstable angina) within 10 days
+    - "LDL 50 mg/dL (1.3 mmol/L) or more and at most 125 mg/dL (3.2 mmol/L) if on no lipid drug, or at most 100 mg/dL (2.6 mmol/L) if on one"
+  exclusion:
+    - CABG planned for this event
+    - Creatinine clearance under 30 mL/min
+    - Active liver disease
+    - Statin stronger than simvastatin 40 mg
+  checks: [[age, ">=", 50], [crcl, ">=", 30]]
+
+"RCT ISAR-REACT 5 for CAD and ACS 2019":
+  population: Acute coronary syndrome with planned invasive evaluation, ticagrelor vs prasugrel
+  inclusion:
+    - Hospitalized for STEMI, NSTEMI or unstable angina
+    - Coronary angiography planned
+  exclusion:
+    - Contraindications in the drugs' product information
+  checks: []
+  note: Detailed exclusions are in the supplementary appendix
+
+"RCT ISCHEMIA for Chronic coronary disease 2020":
+  population: Stable coronary disease with moderate or severe ischemia, initial invasive vs conservative strategy
+  inclusion:
+    - Stable coronary disease
+    - Moderate or severe reversible ischemia on stress imaging, or severe ischemia on exercise ECG
+  exclusion:
+    - eGFR under 30
+    - Recent acute coronary syndrome
+    - Unprotected left main stenosis 50% or more
+    - LVEF under 35%
+    - NYHA class III or IV heart failure
+    - Unacceptable angina despite maximum medical therapy
+  checks: [[egfr, ">=", 30], [lvef, ">=", 35], [nyha, "<=", 2]]
+
+"RCT ISCHEMIA-CKD for Chronic coronary disease 2020":
+  population: Advanced chronic kidney disease (eGFR under 30 or dialysis) with moderate or severe ischemia, invasive vs conservative strategy
+  inclusion:
+    - eGFR under 30 or on dialysis
+    - Moderate or severe myocardial ischemia
+  exclusion: []
+  checks: [[egfr, "<", 30]]
+  note: Dialysis patients qualify regardless of eGFR; criteria are in supplement Tables S1 and S3
+
+"RCT JUPITER for Lipids 2008":
+  population: People without cardiovascular disease with LDL under 130 mg/dL and hs-CRP 2 mg/L or more, rosuvastatin 20 mg vs placebo
+  inclusion:
+    - Men 50 or older, women 60 or older
+    - No cardiovascular disease
+    - LDL under 130 mg/dL (3.4 mmol/L)
+    - hs-CRP 2.0 mg/L or more
+  exclusion:
+    - Prior or current lipid-lowering therapy
+    - Postmenopausal hormone therapy
+    - ALT over 2 times or CK over 3 times the upper limit of normal
+    - Creatinine over 2.0 mg/dL (176.8 umol/L)
+    - Diabetes
+    - BP over 190 systolic or over 100 diastolic
+    - Cancer within 5 years (except skin basal or squamous cell)
+    - Uncontrolled hypothyroidism
+    - Inflammatory disease (severe arthritis, lupus, IBD) or immunosuppressants, including long-term oral steroids
+  checks: [[ldl, "<", 130], [crp, ">=", 2.0], [sbp, "<=", 190], [dbp, "<=", 100]]
+  note: LDL check is in mg/dL
+
+"RCT LAAOS III for AF 2021":
+  population: AF patients having cardiac surgery, left atrial appendage occlusion vs none
+  inclusion:
+    - Age 18 or older
+    - Cardiac surgery on cardiopulmonary bypass scheduled
+    - History of AF
+    - CHA2DS2-VASc 2 or more
+  exclusion:
+    - Off-pump surgery, mechanical valve, heart transplant, complex congenital surgery, or LVAD alone
+    - Prior surgery that opened the pericardium
+    - Prior left atrial appendage closure device
+  checks: [[age, ">=", 18], [cha2ds2vasc, ">=", 2]]
+
+"RCT LEADER for Cardiometabolic 2016":
+  population: Type 2 diabetes at high cardiovascular risk, liraglutide vs placebo
+  inclusion:
+    - Type 2 diabetes with HbA1c 7.0% or more
+    - "One of: age 50 or older with cardiovascular disease (coronary, cerebrovascular or peripheral vascular disease, CKD stage 3 or worse, or NYHA II-III heart failure); age 60 or older with a risk factor (micro- or macroalbuminuria, hypertension with LVH, LV dysfunction, or ABI under 0.9)"
+  exclusion:
+    - Type 1 diabetes
+    - GLP-1 receptor agonist, DPP-4 inhibitor, pramlintide or rapid-acting insulin
+    - Personal or family history of MEN2 or medullary thyroid cancer
+    - Acute coronary or cerebrovascular event within 14 days
+  checks: [[age, ">=", 50], [hba1c, ">=", 7.0]]
+
+"RCT LoDoCo2 for Chronic coronary disease 2020":
+  population: Chronic coronary disease, colchicine 0.5 mg daily vs placebo
+  inclusion:
+    - Age 35 to 82
+    - "Coronary disease on invasive or CT angiography, or coronary calcium score 400 or more"
+    - Clinically stable for at least 6 months
+  exclusion:
+    - Moderate-to-severe kidney impairment
+    - Severe heart failure
+    - Severe valve disease
+    - Known side effects from colchicine
+  checks: [[age, ">=", 35], [age, "<=", 82]]
+  note: Full list is in supplement Table S1
+
+"RCT MADIT II for LVD 2002":
+  population: Prior MI with LVEF 30% or less, prophylactic ICD vs conventional therapy
+  inclusion:
+    - Age over 21
+    - MI at least 1 month before
+    - LVEF 30% or less within 3 months
+  exclusion:
+    - Approved indication for an ICD already
+    - NYHA class IV
+    - Coronary revascularization within 3 months
+    - MI within the past month
+    - Advanced cerebrovascular disease
+    - Non-cardiac condition likely to cause death during the trial
+  checks: [[age, ">", 21], [lvef, "<=", 30], [nyha, "<=", 3]]
+
+"RCT MADIT-CRT for HFrEF 2009":
+  population: Mildly symptomatic HFrEF with wide QRS, CRT-D vs ICD alone
+  inclusion:
+    - Age 21 or older
+    - "Ischemic cardiomyopathy NYHA class I or II, or nonischemic cardiomyopathy NYHA class II"
+    - Sinus rhythm
+    - LVEF 30% or less
+    - QRS 130 ms or more
+  exclusion:
+    - Existing indication for CRT
+    - Already has a pacemaker, ICD or CRT device
+    - NYHA class III or IV
+    - CABG, PCI or MI within 3 months
+    - AF within 1 month
+  checks: [[age, ">=", 21], [lvef, "<=", 30], [nyha, "<=", 2]]
+  note: Other exclusions are in the supplementary appendix
+
+"RCT MASTER DAPT for Antithrombotic 2021":
+  population: High bleeding risk patients 1 month after PCI with a biodegradable-polymer sirolimus stent, stop DAPT now vs continue at least 2 more months
+  inclusion:
+    - Acute or chronic coronary syndrome
+    - Successful PCI with an Ultimaster sirolimus-eluting stent, no more revascularization planned
+    - At least one high-bleeding-risk criterion
+    - Free of new acute coronary syndrome, restenosis, stent thrombosis, stroke or repeat revascularization in the first month
+  exclusion:
+    - Other stent type within 6 months, or any prior bioresorbable scaffold
+    - PCI for in-stent restenosis or stent thrombosis
+  checks: []
+  note: High-bleeding-risk criteria and full lists are in the supplementary appendix
+
+"RCT MITRA-FR for HFrEF 2018":
+  population: HFrEF with severe secondary mitral regurgitation, MitraClip plus medical therapy vs medical therapy
+  inclusion:
+    - "Severe secondary MR: regurgitant volume over 30 mL per beat or effective regurgitant orifice area over 20 mm2"
+    - LVEF 15% to 40%
+    - NYHA class II, III or IV
+  exclusion:
+    - Candidate for mitral valve surgery (local heart team)
+    - Not meeting echo core lab criteria
+  checks: [[lvef, ">=", 15], [lvef, "<=", 40], [nyha, ">=", 2]]
+  note: Full list is in the supplementary appendix
+
+"RCT NOAH-AFNET 6 for AF 2023":
+  population: Device-detected atrial high-rate episodes without ECG-documented AF, edoxaban vs placebo
+  inclusion:
+    - Age 65 or older
+    - Atrial high-rate episodes on an implanted device, atrial rate 170 bpm or more lasting 6 minutes or longer, at least 2 months after implant
+    - No ECG-documented AF
+    - "At least one of: heart failure; hypertension; diabetes; prior stroke or TIA; vascular disease; age 75 or older"
+  exclusion:
+    - AF documented on an ECG
+    - Acute coronary syndrome, PCI or CABG within 30 days
+    - Life expectancy under 12 months
+    - Contraindication to anticoagulation or edoxaban
+    - Indication for dual antiplatelet therapy
+    - Other indication for anticoagulation
+  checks: [[age, ">=", 65]]
+
+"RCT NOTION for Valves 2015":
+  population: Patients 70 or older with severe aortic stenosis suitable for surgery or TAVR, any surgical risk, TAVR vs surgery
+  inclusion:
+    - Age 70 or older
+    - "Severe degenerative aortic stenosis: valve area under 1 cm2 (or under 0.6 cm2/m2) and mean gradient over 40 mmHg or peak velocity over 4 m/s"
+    - Candidate for both surgery and TAVR
+    - "Symptoms (dyspnea NYHA II or more, angina, or syncope), or if asymptomatic: posterior wall 17 mm or more, falling LVEF, or new AF"
+    - Expected survival over 1 year
+  exclusion:
+    - Other severe valve disease, or coronary disease needing intervention
+    - Prior cardiac surgery
+    - MI or stroke within 30 days
+    - Kidney failure on dialysis
+    - FEV1 or diffusion capacity under 40% of predicted
+  checks: [[age, ">=", 70]]
+
+"RCT OCEANIC-AF for AF 2024":
+  population: Atrial fibrillation, asundexian vs apixaban
+  inclusion:
+    - Atrial fibrillation
+  exclusion: []
+  checks: []
+  note: Library copy is an incomplete Wiki Journal Club page without criteria
+
+"RCT OCTOBER for Chronic coronary disease 2023":
+  population: Complex coronary bifurcation lesions, OCT-guided vs angiography-guided PCI
+  inclusion:
+    - Clinical indication for PCI of a bifurcation lesion
+    - Main branch 2.75 mm or more with 50% or more stenosis
+    - Side branch 2.5 mm or more with 50% or more stenosis within 5 mm of its ostium
+  exclusion:
+    - STEMI within 72 hours
+    - Cardiogenic shock
+    - Prior or planned CABG to the target vessel
+    - eGFR under 50
+    - Expected survival under 2 years
+    - LVEF under 30%
+    - Heart failure worse than NYHA class II
+    - Severe tortuosity, chronic total occlusion, or large left main thrombus
+  checks: [[egfr, ">=", 50], [lvef, ">=", 30], [nyha, "<=", 2]]
+  note: Expanded list is in the supplementary appendix
+
+"RCT ODYSSEY OUTCOMES for Lipids 2018":
+  population: Acute coronary syndrome 1 to 12 months earlier with raised atherogenic lipids on high-intensity statin, alirocumab vs placebo
+  inclusion:
+    - Age 40 or older
+    - Hospitalized with acute coronary syndrome (MI or unstable angina) 1 to 12 months before
+    - "One of: LDL 70 mg/dL (1.8 mmol/L) or more; non-HDL 100 mg/dL or more; apolipoprotein B 80 mg/dL or more"
+    - On atorvastatin 40-80 mg, rosuvastatin 20-40 mg, or maximum tolerated statin (none if documented intolerance) for at least 2 weeks
+  exclusion: []
+  checks: [[age, ">=", 40]]
+
+"RCT OPTION for AF 2024":
+  population: Nonvalvular AF after catheter ablation, left atrial appendage closure vs oral anticoagulation
+  inclusion:
+    - Adult
+    - Nonvalvular AF with catheter ablation 90 to 180 days before, or planned within 10 days
+    - CHA2DS2-VASc 2 or more (men) or 3 or more (women)
+  exclusion: []
+  checks: [[cha2ds2vasc, ">=", 2]]
+  note: Library copy is a Wiki Journal Club summary without the exclusion list
+
+"RCT ORION-10 and ORION-11 for Lipids 2020":
+  population: ASCVD or risk equivalent with raised LDL on maximum tolerated statin, inclisiran vs placebo
+  inclusion:
+    - Adult
+    - "ORION-10: atherosclerotic cardiovascular disease with LDL 70 mg/dL (1.8 mmol/L) or more"
+    - "ORION-11: ASCVD with LDL 70 mg/dL or more, or a risk equivalent (type 2 diabetes, familial hypercholesterolemia, or 10-year risk 20% or more) with LDL 100 mg/dL (2.6 mmol/L) or more"
+    - Maximum tolerated statin; stable lipid therapy for at least 30 days
+  exclusion:
+    - PCSK9 monoclonal antibody within 90 days
+  checks: [[ldl, ">=", 70]]
+  note: LDL check is in mg/dL; detailed criteria are in the supplementary appendix
+
+"RCT PARADIGM-HF for HFrEF 2014":
+  population: HFrEF (NYHA II-IV), sacubitril-valsartan vs enalapril
+  inclusion:
+    - Age 18 or older
+    - NYHA class II, III or IV
+    - LVEF 40% or less (35% or less after a protocol amendment)
+    - "BNP 150 pg/mL or more (NT-proBNP 600 or more), or BNP 100 or more (NT-proBNP 400 or more) if HF hospitalization within 12 months"
+    - Stable beta-blocker and ACE inhibitor or ARB at least equal to enalapril 10 mg daily for 4 weeks
+  exclusion:
+    - Symptomatic hypotension, or systolic BP under 100 mmHg at screening
+    - eGFR under 30, or a fall of over 25% (later 35%) during the run-in
+    - Potassium over 5.2 mmol/L at screening
+    - History of angioedema or unacceptable side effects on ACE inhibitors or ARBs
+  checks: [[age, ">=", 18], [lvef, "<=", 40], [nyha, ">=", 2], [sbp, ">=", 100], [egfr, ">=", 30], [potassium, "<=", 5.2], [ntprobnp, ">=", 400]]
+
+"RCT PARAGON-HF for HFpEF and HFmrEF 2019":
+  population: Heart failure with LVEF 45% or more, raised natriuretic peptides and structural heart disease, sacubitril-valsartan vs valsartan
+  inclusion:
+    - Age 50 or older
+    - Heart failure signs and symptoms, NYHA class II to IV
+    - LVEF 45% or more within 6 months
+    - Raised natriuretic peptides (cutoffs depend on recent HF hospitalization and AF)
+    - Structural heart disease
+    - On a diuretic
+  exclusion: []
+  checks: [[age, ">=", 50], [lvef, ">=", 45], [nyha, ">=", 2]]
+  note: Natriuretic peptide cutoffs and exclusions are in supplement Table S1
+
+"RCT PARTNER 3 for Valves 2019":
+  population: Severe aortic stenosis at low surgical risk, transfemoral TAVR (SAPIEN 3) vs surgery
+  inclusion:
+    - Severe calcific aortic stenosis
+    - Low surgical risk, STS-PROM under 4%, agreed by heart team
+    - Suitable for transfemoral SAPIEN 3 TAVR
+  exclusion:
+    - Clinical frailty
+    - Bicuspid aortic valve
+    - Anatomy that raises the risk of TAVR or surgery
+  checks: []
+  note: Details are in supplement Section C
+
+"RCT PAUSE for Antithrombotic 2019":
+  population: AF on apixaban, dabigatran or rivaroxaban needing an elective procedure, standardized interruption without bridging (cohort study)
+  inclusion:
+    - Age 18 or older with AF
+    - Long-term apixaban, dabigatran or rivaroxaban
+    - Elective surgery or procedure needing DOAC interruption
+  exclusion:
+    - Creatinine clearance under 25 mL/min (apixaban) or under 30 mL/min (dabigatran, rivaroxaban)
+    - Cognitive impairment or psychiatric illness
+    - More than 1 procedure planned within 30 days
+  checks: [[age, ">=", 18], [crcl, ">=", 25]]
+  note: Not randomized; all patients followed the same protocol
+
+"RCT PEGASUS-TIMI 54 for Antithrombotic 2015":
+  population: MI 1 to 3 years earlier with a high-risk feature, ticagrelor 90 or 60 mg twice daily vs placebo on aspirin
+  inclusion:
+    - Spontaneous MI 1 to 3 years before
+    - Age 50 or older
+    - "At least one of: age 65 or older; diabetes on medication; a second prior MI; multivessel coronary disease; creatinine clearance under 60 mL/min"
+  exclusion:
+    - Planned P2Y12 inhibitor, dipyridamole, cilostazol or anticoagulant
+    - Bleeding disorder
+    - Prior ischemic stroke or intracranial bleeding, CNS tumor, or intracranial vascular abnormality
+    - GI bleeding within 6 months or major surgery within 30 days
+  checks: [[age, ">=", 50]]
+
+"RCT PEITHO for VTE and anticoagulation 2014":
+  population: Intermediate-risk PE (RV dysfunction and positive troponin), tenecteplase vs placebo with heparin
+  inclusion:
+    - Age 18 or older
+    - Confirmed acute PE with symptoms 15 days or less
+    - RV dysfunction on echo or CT
+    - Positive troponin I or T
+  exclusion: []
+  checks: [[age, ">=", 18]]
+  note: Full criteria, including the RV dysfunction definition, are in the supplementary appendix
+
+"RCT PIONEER AF-PCI for Antithrombotic 2016":
+  population: Nonvalvular AF after PCI with stenting, rivaroxaban-based regimens vs VKA triple therapy
+  inclusion:
+    - Age 18 or older
+    - Paroxysmal, persistent or permanent nonvalvular AF
+    - Just had PCI with stent
+    - AF documented within 1 year, or earlier AF with oral anticoagulation for the 3 months before PCI
+  exclusion:
+    - Prior stroke or TIA
+    - Significant GI bleeding within 12 months
+    - Creatinine clearance under 30 mL/min
+    - Unexplained anemia with hemoglobin under 10 g/dL
+    - Other condition raising bleeding risk
+  checks: [[age, ">=", 18], [crcl, ">=", 30]]
+
+"RCT PLATO for CAD and ACS 2009":
+  population: Acute coronary syndrome within 24 hours, ticagrelor vs clopidogrel
+  inclusion:
+    - Hospitalized for acute coronary syndrome, symptom onset within 24 hours
+    - "NSTE-ACS: two of: ischemic ST changes; positive necrosis marker; a risk factor (age 60 or older, prior MI or CABG, 2-vessel disease, prior stroke or TIA or carotid disease, diabetes, PAD, creatinine clearance under 60)"
+    - "STEMI: persistent ST elevation in 2 contiguous leads or new LBBB, with primary PCI planned"
+  exclusion:
+    - Contraindication to clopidogrel
+    - Fibrinolysis within 24 hours
+    - Need for oral anticoagulation
+    - Higher bradycardia risk
+    - Strong CYP3A inhibitor or inducer
+  checks: []
+
+"RCT POISE-2 for Perioperative 2014":
+  population: Noncardiac surgery patients at risk of vascular complications, aspirin vs placebo (and clonidine vs placebo)
+  inclusion:
+    - Having noncardiac surgery
+    - "One of: vascular disease (coronary, peripheral or stroke); major vascular surgery; at least 3 of 9 risk criteria (major surgery, urgent or emergency surgery, age 70 or older, diabetes on medication, creatinine over 2.0 mg/dL, and others)"
+    - If already on aspirin, stopped it at least 3 days before surgery
+  exclusion: []
+  checks: []
+  note: Eligibility is in supplement Section 1; the categories above are taken from the baseline table
+
+"RCT POISE-3 for Perioperative 2022":
+  population: Inpatient noncardiac surgery at risk of bleeding and cardiovascular complications, tranexamic acid vs placebo
+  inclusion:
+    - Age 45 or older
+    - Inpatient noncardiac surgery
+    - "At risk (for example atherosclerotic disease, major surgery, age 70 or older, creatinine over 175 umol/L or 2.0 mg/dL)"
+  exclusion:
+    - Cardiac surgery or intracranial neurosurgery
+    - Planned systemic tranexamic acid
+    - Creatinine clearance under 30 mL/min or long-term dialysis
+  checks: [[age, ">=", 45], [crcl, ">=", 30]]
+  note: All criteria are in supplement Section S1
+
+"RCT POPular TAVI for Valves 2020":
+  population: TAVI without an indication for anticoagulation, aspirin alone vs aspirin plus clopidogrel
+  inclusion:
+    - Scheduled for TAVI
+    - No indication for long-term oral anticoagulation
+  exclusion:
+    - Drug-eluting stent within 3 months or bare-metal stent within 1 month
+  checks: []
+  note: Full list is in supplement Table S1
+
+"RCT RACE II for AF 2010":
+  population: Permanent AF, lenient vs strict rate control
+  inclusion:
+    - Permanent AF for up to 12 months
+    - Age 80 or younger
+    - Resting heart rate over 80 bpm
+    - On oral anticoagulation (or aspirin if no thromboembolic risk factors)
+  exclusion: []
+  checks: [[age, "<=", 80], [hr, ">", 80]]
+
+"RCT RADIANCE II for Hypertension 2023":
+  population: Uncontrolled hypertension on up to 2 drugs, ultrasound renal denervation vs sham
+  inclusion:
+    - Age 18 to 75
+    - Hypertension on up to 2 drug classes with office BP 140/90 or more but under 180/120
+    - No prior cardiovascular or cerebrovascular events
+    - eGFR 40 or more
+  exclusion: []
+  checks: [[age, ">=", 18], [age, "<=", 75], [sbp, ">=", 140], [sbp, "<", 180], [egfr, ">=", 40]]
+  note: Renal artery anatomy and ambulatory BP criteria are in the supplement
+
+"RCT RALES for CHF 1999":
+  population: Severe heart failure with LVEF 35% or less on an ACE inhibitor and loop diuretic, spironolactone vs placebo
+  inclusion:
+    - NYHA class IV within 6 months and class III or IV now
+    - Heart failure diagnosed at least 6 weeks before
+    - On an ACE inhibitor (if tolerated) and a loop diuretic
+    - LVEF 35% or less within 6 months
+  exclusion:
+    - Primary operable valve disease (other than secondary MR or TR)
+    - Congenital heart disease
+    - Unstable angina
+    - Primary liver failure
+    - Active cancer or other life-threatening disease
+    - Heart transplant done or awaited
+    - Creatinine over 2.5 mg/dL (221 umol/L)
+    - Potassium over 5.0 mmol/L
+  checks: [[lvef, "<=", 35], [nyha, ">=", 3], [potassium, "<=", 5.0]]
+
+"RCT RE-DUAL PCI for Antithrombotic 2017":
+  population: Nonvalvular AF after PCI with stenting, dabigatran dual therapy vs warfarin triple therapy
+  inclusion:
+    - Age 18 or older
+    - Nonvalvular AF (paroxysmal, persistent or permanent; not from a reversible cause unless long-term anticoagulation planned)
+    - Successful PCI with bare-metal or drug-eluting stent within 120 hours
+  exclusion:
+    - Bioprosthetic or mechanical heart valve
+    - Creatinine clearance under 30 mL/min
+    - Other major coexisting conditions
+  checks: [[age, ">=", 18], [crcl, ">=", 30]]
+  note: Full list is in supplement Table S1
+
+"RCT RE-LY for AF 2009":
+  population: AF with at least one stroke risk factor, dabigatran 110 or 150 mg vs warfarin
+  inclusion:
+    - AF on ECG at screening or within 6 months
+    - "At least one of: prior stroke or TIA; LVEF under 40%; NYHA class II or higher heart failure within 6 months; age 75 or older; age 65-74 with diabetes, hypertension or coronary disease"
+  exclusion:
+    - Severe heart valve disorder
+    - Stroke within 14 days, or severe stroke within 6 months
+    - Condition raising bleeding risk
+    - Creatinine clearance under 30 mL/min
+    - Active liver disease
+    - Pregnancy
+  checks: [[crcl, ">=", 30]]
+
+"RCT REBOOT for Post-MI 2025":
+  population: MI treated invasively with LVEF over 40% at discharge, beta-blocker vs none
+  inclusion:
+    - Age 18 or older
+    - Type 1 or 2 acute MI, with or without ST elevation
+    - Invasive care during the admission
+    - LVEF over 40% at discharge
+  exclusion: []
+  checks: [[age, ">=", 18], [lvef, ">", 40]]
+  note: Library copy is a Wiki Journal Club summary without the exclusion list
+
+"RCT RECOVERY for Valves 2020":
+  population: Asymptomatic very severe aortic stenosis, early surgery vs conservative care
+  inclusion:
+    - Age 20 to 80
+    - "Very severe aortic stenosis: valve area 0.75 cm2 or less with peak velocity 4.5 m/s or more or mean gradient 50 mmHg or more"
+    - No symptoms
+  exclusion:
+    - Exertional dyspnea, syncope, presyncope or angina, or a positive exercise test
+    - LVEF under 50%
+    - Significant aortic regurgitation or mitral valve disease
+    - Prior cardiac surgery
+    - Not a surgical candidate (for example cancer)
+  checks: [[age, ">=", 20], [age, "<=", 80], [lvef, ">=", 50]]
+
+"RCT REDUCE-AMI for Post-MI 2024":
+  population: Acute MI with preserved LVEF (50% or more) and obstructive coronary disease, beta-blocker vs none
+  inclusion:
+    - Age 18 or older
+    - STEMI or type 1 NSTEMI within 1 to 7 days
+    - Coronary angiography during the admission
+    - "Obstructive coronary disease: stenosis 50% or more, FFR 0.80 or less, or iFR 0.89 or less"
+    - LVEF 50% or more on echo after the MI
+  exclusion:
+    - Another indication for a beta-blocker
+    - Contraindication to beta-blockers
+  checks: [[age, ">=", 18], [lvef, ">=", 50]]
+  note: Library copy is a Wiki Journal Club summary
+
+"RCT REDUCE-IT for Lipids 2019":
+  population: Cardiovascular disease, or diabetes with a risk factor, with raised triglycerides on a statin, icosapent ethyl vs placebo
+  inclusion:
+    - "One of: age 45 or older with established cardiovascular disease; age 50 or older with diabetes and at least one more risk factor"
+    - Fasting triglycerides 150 to 499 mg/dL (1.69 to 5.63 mmol/L); 135 allowed early, later raised to 200
+    - LDL 41 to 100 mg/dL (1.06 to 2.59 mmol/L)
+    - Stable statin for at least 4 weeks
+  exclusion:
+    - Severe heart failure
+    - Active severe liver disease
+    - HbA1c over 10.0%
+    - Planned coronary intervention or surgery
+    - Acute or chronic pancreatitis
+    - Allergy to fish or shellfish
+  checks: [[age, ">=", 45], [ldl, ">=", 41], [ldl, "<=", 100], [tg, ">=", 135], [tg, "<=", 499], [hba1c, "<=", 10.0]]
+  note: LDL and triglyceride checks are in mg/dL; full criteria are in supplement Tables S1 and S2
+
+"RCT RENOVATE-COMPLEX-PCI for Chronic coronary disease 2023":
+  population: PCI for complex coronary lesions, intravascular imaging-guided vs angiography-guided
+  inclusion:
+    - Age 19 or older
+    - "PCI for a complex lesion: true bifurcation with side branch 2.5 mm or more; chronic total occlusion; unprotected left main; expected stent length 38 mm or more; multivessel PCI; 3 or more stents; in-stent restenosis; severe calcification; or ostial lesion of a major artery"
+  exclusion: []
+  checks: [[age, ">=", 19]]
+  note: Expanded definitions and exclusions are in the supplementary appendix
+
+"RCT REVIVED-BCIS2 for HFrEF 2022":
+  population: Ischemic LV dysfunction (LVEF 35% or less) with extensive coronary disease and viability, PCI plus medical therapy vs medical therapy
+  inclusion:
+    - LVEF 35% or less (echo or MRI)
+    - Extensive coronary disease, BCIS jeopardy score 6 or more
+    - Viability in at least 4 dysfunctional segments that PCI can treat
+  exclusion:
+    - Acute MI within 4 weeks
+    - Acute decompensated heart failure or sustained ventricular arrhythmia within 72 hours
+  checks: [[lvef, "<=", 35]]
+  note: Full criteria are in supplement Tables S1 to S3
+
+"RCT RHAPSODY for Pericarditis 2021":
+  population: Recurrent pericarditis, rilonacept continued vs placebo after a run-in response
+  inclusion:
+    - Age 12 or older
+    - Recurrent pericarditis presenting with at least a second recurrence despite NSAIDs, colchicine or steroids
+    - Pain score 4 or more out of 10
+    - CRP 1 mg/dL or more within 7 days
+  exclusion: []
+  checks: [[age, ">=", 12], [crp, ">=", 10]]
+  note: CRP check is in mg/L; full criteria are in supplement Table S1
+
+"RCT ROCKET AF for AF 2011":
+  population: Nonvalvular AF at moderate-to-high stroke risk, rivaroxaban vs warfarin
+  inclusion:
+    - Nonvalvular atrial fibrillation
+    - "Prior stroke, TIA or systemic embolism, or at least 2 of: heart failure or LVEF 35% or less; hypertension; age 75 or older; diabetes (CHADS2 2 or more)"
+  exclusion: []
+  checks: []
+  note: Exclusions are in the supplementary appendix, not in the library text
+
+"RCT SCD HEFT for LVD 2005":
+  population: NYHA II-III heart failure with LVEF 35% or less, ICD vs amiodarone vs placebo
+  inclusion:
+    - Age 18 or older
+    - NYHA class II or III chronic stable heart failure, ischemic or nonischemic
+    - LVEF 35% or less
+    - On a beta-blocker and ACE inhibitor when reasonable
+  exclusion: []
+  checks: [[age, ">=", 18], [lvef, "<=", 35], [nyha, ">=", 2], [nyha, "<=", 3]]
+  note: Exclusions are not in the library text
+
+"RCT SECURE for Prevention 2022":
+  population: Older patients within 6 months of type 1 MI, polypill (aspirin, ramipril, atorvastatin) vs usual care
+  inclusion:
+    - Type 1 MI within 6 months
+    - "Age over 75, or 65 or older with one of: diabetes; creatinine clearance 30 to 60; prior MI; prior PCI or CABG; prior stroke"
+  exclusion:
+    - Taking oral anticoagulation
+  checks: [[age, ">=", 65]]
+  note: Details are in supplement Table S2
+
+"RCT SELECT for Cardiometabolic 2023":
+  population: Overweight or obesity with established cardiovascular disease and no diabetes, semaglutide 2.4 mg vs placebo
+  inclusion:
+    - Age 45 or older
+    - BMI 27 or more
+    - Established cardiovascular disease (prior MI, stroke, or peripheral artery disease)
+  exclusion:
+    - Diabetes, or HbA1c 6.5% or more at screening
+    - Glucose-lowering drug or GLP-1 receptor agonist within 90 days
+    - NYHA class IV heart failure
+    - End-stage kidney disease or dialysis
+    - Cardiovascular or neurologic event within 60 days, or planned revascularization
+  checks: [[age, ">=", 45], [bmi, ">=", 27], [hba1c, "<", 6.5], [nyha, "<=", 3]]
+
+"RCT SHOCK for AMI 1999":
+  population: Acute MI complicated by cardiogenic shock from LV failure, emergency revascularization vs initial medical stabilization
+  inclusion:
+    - ST-elevation, Q-wave MI, new LBBB, or posterior MI with anterior ST depression
+    - Shock mainly from LV dysfunction
+    - "Shock: SBP under 90 mmHg for 30 minutes or support needed to keep it at 90 or more, plus poor perfusion (cool extremities or urine under 30 mL/h) and heart rate 60 bpm or more, confirmed hemodynamically"
+    - Shock onset within 36 hours of MI, randomized within 12 hours of shock
+  exclusion:
+    - Severe systemic illness
+    - Mechanical or other cause of shock
+    - Severe valve disease
+    - Dilated cardiomyopathy
+    - No catheterization access, or unsuitable for revascularization
+  checks: []
+
+"RCT SPRINT for Hypertension 2015":
+  population: Adults with SBP 130 or more and raised cardiovascular risk, without diabetes or prior stroke, SBP target under 120 vs under 140
+  inclusion:
+    - Age 50 or older
+    - Systolic BP 130 mmHg or more
+    - "At least one of: clinical or subclinical cardiovascular disease other than stroke; CKD with eGFR 20 to under 60 (not polycystic kidney disease); 10-year Framingham risk 15% or more; age 75 or older"
+  exclusion:
+    - Diabetes
+    - Prior stroke
+  checks: [[sbp, ">=", 130], [age, ">=", 50]]
+  note: Age 50 or older comes from the discussion text; detailed criteria are in the supplementary appendix
+
+"RCT STEP (China) for Hypertension 2021":
+  population: Chinese patients 60 to 80 with hypertension, SBP target 110 to under 130 vs 130 to under 150
+  inclusion:
+    - Age 60 to 80
+    - SBP 140 to 190 mmHg on three screening visits, or on antihypertensive drugs
+  exclusion:
+    - Prior ischemic or hemorrhagic stroke
+  checks: [[age, ">=", 60], [age, "<=", 80]]
+  note: Full list is in the supplementary appendix
+
+"RCT STEP-HFpEF for HFpEF and HFmrEF 2023":
+  population: Heart failure with LVEF 45% or more and obesity without diabetes, semaglutide 2.4 mg vs placebo
+  inclusion:
+    - Age 18 or older
+    - LVEF 45% or more
+    - BMI 30 or more
+    - KCCQ clinical summary score under 90
+    - 6-minute walk 100 m or more
+    - "One of: raised LV filling pressures (invasive); raised natriuretic peptide (BMI-adjusted) with echo abnormality; HF hospitalization within 12 months with diuretics or echo abnormality"
+  exclusion:
+    - Diabetes (history or screening HbA1c)
+  checks: [[age, ">=", 18], [lvef, ">=", 45], [bmi, ">=", 30]]
+  note: Full list is in supplement Table S1
+
+"RCT STITCH for LVD 2011":
+  population: LVEF 35% or less with coronary disease suitable for CABG, CABG plus medical therapy vs medical therapy
+  inclusion:
+    - Coronary artery disease suitable for CABG
+    - LVEF 35% or less
+  exclusion:
+    - "For the medical-therapy arm: left main stenosis 50% or more, or CCS class III-IV angina on medical therapy"
+  checks: [[lvef, "<=", 35]]
+  note: Enrollment criteria are in supplement Table 1
+
+"RCT STOP AF First for AF 2021":
+  population: Symptomatic paroxysmal AF without prior rhythm-control drugs, cryoballoon ablation vs antiarrhythmic drugs
+  inclusion:
+    - Age 18 to 80
+    - Recurrent symptomatic paroxysmal AF
+  exclusion:
+    - Class I or III antiarrhythmic drug for 7 days or more before
+    - Left atrial diameter over 5 cm
+    - Prior left atrial ablation or surgery
+  checks: [[age, ">=", 18], [age, "<=", 80]]
+  note: More criteria are in supplement Table S1
+
+"RCT STOPDAPT-2 for Antithrombotic 2019":
+  population: Japanese patients after PCI with a cobalt-chromium everolimus-eluting stent, 1-month DAPT then clopidogrel vs 12-month DAPT
+  inclusion:
+    - PCI with a cobalt-chromium everolimus-eluting stent (stable coronary disease or acute coronary syndrome)
+  exclusion:
+    - Need for oral anticoagulation, or antiplatelet drugs other than aspirin and P2Y12 inhibitors
+    - History of intracranial bleeding
+    - Intolerance to clopidogrel
+  checks: []
+
+"RCT STRENGTH for Lipids 2020":
+  population: High cardiovascular risk with high triglycerides and low HDL on a statin, omega-3 carboxylic acid vs corn oil
+  inclusion:
+    - Age 18 or older
+    - "One of: atherosclerotic disease (coronary, peripheral, carotid or aortic); diabetes (men 40+, women 50+) with a risk factor (smoking, hypertension, hs-CRP 2 mg/L or more, moderate albuminuria); primary prevention (men 50+, women 60+) with a risk factor (family history, smoking, hs-CRP 2 or more, impaired kidney function, coronary calcium over 300)"
+    - On a statin for at least 4 weeks, with LDL under 100 mg/dL or maximum tolerated statin
+    - Triglycerides 180 to under 500 mg/dL
+    - HDL under 42 mg/dL (men) or under 47 mg/dL (women)
+  exclusion:
+    - Ischemic cardiovascular event within 30 days
+    - Omega-3 supplements over 1 g daily, or prescription EPA or DHA
+  checks: [[age, ">=", 18], [tg, ">=", 180], [tg, "<", 500], [hdl, "<", 47]]
+  note: Triglyceride and HDL checks are in mg/dL
+
+"RCT SUMMIT for HFpEF and HFmrEF 2024":
+  population: HFpEF (LVEF 50% or more) with obesity, tirzepatide vs placebo
+  inclusion:
+    - Age 40 or older
+    - Chronic heart failure, NYHA class II to IV
+    - LVEF 50% or more
+    - BMI 30 or more
+    - 6-minute walk 100 to 425 m
+    - KCCQ clinical summary score 80 or less
+    - Raised LV filling pressure or left atrial enlargement
+    - "One of: HF decompensation within 12 months; eGFR under 70"
+  exclusion: []
+  checks: [[age, ">=", 40], [lvef, ">=", 50], [bmi, ">=", 30], [nyha, ">=", 2]]
+  note: Library copy is a Wiki Journal Club summary
+
+"RCT SUSTAIN-6 for Cardiometabolic 2016":
+  population: Type 2 diabetes at high cardiovascular risk, semaglutide vs placebo
+  inclusion:
+    - Type 2 diabetes with HbA1c 7% or more
+    - Drug-naive, or on up to 2 oral agents with or without basal or premixed insulin
+    - "One of: age 50 or older with cardiovascular disease, NYHA II-III heart failure, or CKD stage 3 or worse; age 60 or older with at least one cardiovascular risk factor"
+  exclusion:
+    - DPP-4 inhibitor within 30 days, or GLP-1 receptor agonist or non-basal insulin within 90 days
+    - Acute coronary or cerebrovascular event within 90 days
+    - Planned coronary, carotid or peripheral revascularization
+    - Long-term dialysis
+  checks: [[age, ">=", 50], [hba1c, ">=", 7.0]]
+  note: Risk factor list is in supplement Table S1
+
+"RCT SYNTAX for Chronic coronary disease 2009":
+  population: Previously untreated three-vessel or left main coronary disease, PCI vs CABG
+  inclusion:
+    - Previously untreated three-vessel coronary disease, or left main disease
+    - Heart team agrees either PCI or CABG is suitable (otherwise entered in a registry)
+  exclusion:
+    - Previous coronary intervention
+    - Acute MI
+    - Concomitant cardiac surgery
+  checks: []
+  note: Full criteria are in the supplementary appendix
+
+"RCT TAVI for AS 2010":
+  population: "PARTNER (cohort B): severe symptomatic aortic stenosis unsuitable for surgery, transfemoral TAVI vs standard therapy"
+  inclusion:
+    - "Severe aortic stenosis: valve area under 0.8 cm2, mean gradient 40 mmHg or more, or peak velocity 4.0 m/s or more"
+    - NYHA class II, III or IV symptoms
+    - "Cohort B: not a surgical candidate (50% or higher risk of death or serious irreversible harm), agreed by 2 surgeons; cohort A: high surgical risk, STS score 10% or more"
+  exclusion:
+    - Bicuspid or noncalcified aortic valve
+    - Acute MI
+    - Coronary disease needing revascularization
+    - LVEF under 20%
+    - Aortic annulus under 18 mm or over 25 mm
+    - Severe (over 3+) mitral or aortic regurgitation
+    - TIA or stroke within 6 months
+    - Severe renal insufficiency
+  checks: [[lvef, ">=", 20], [nyha, ">=", 2]]
+  note: Full list is in supplement Table 1
+
+"RCT TIME for Hypertension 2022":
+  population: UK adults with treated hypertension, evening vs morning dosing of usual antihypertensives
+  inclusion:
+    - Age 18 or older, living in the UK
+    - Diagnosed hypertension
+    - Taking at least one antihypertensive medication daily
+  exclusion:
+    - Regular overnight shift work
+    - Taking antihypertensives at more than one time of day
+  checks: [[age, ">=", 18]]
+
+"RCT TIMING for AF 2022":
+  population: AF with acute ischemic stroke within 72 hours, early (4 days or less) vs delayed (5 to 10 days) NOAC start
+  inclusion:
+    - Age 18 or older
+    - AF (paroxysmal, persistent or permanent; known or newly found)
+    - Ischemic stroke within 72 hours of symptom onset
+    - Eligible for NOAC therapy
+    - If on anticoagulation at the stroke, NOAC paused at least 2 days or INR 1.7 or less on warfarin
+  exclusion:
+    - Contraindication to NOAC therapy
+  checks: [[age, ">=", 18]]
+  note: The exclusion list is cut off in the library text
+
+"RCT TOPCAT for HFpEF and HFmrEF 2014":
+  population: Symptomatic heart failure with LVEF 45% or more, spironolactone vs placebo
+  inclusion:
+    - Age 50 or older
+    - At least one sign and one symptom of heart failure
+    - LVEF 45% or more
+    - Controlled systolic BP
+    - Potassium under 5.0 mmol/L
+    - "One of: HF hospitalization within 12 months; BNP 100 or more or NT-proBNP 360 or more within 60 days"
+  exclusion:
+    - Severe systemic illness with life expectancy under 3 years
+    - eGFR under 30 or creatinine 2.5 mg/dL (221 umol/L) or more
+  checks: [[age, ">=", 50], [lvef, ">=", 45], [egfr, ">=", 30], [potassium, "<", 5.0]]
+  note: Potassium under 5.0 is from the published design paper, not this library text; full list is in the supplementary appendix
+
+"RCT TRACE for LVD and CHF 1995":
+  population: Recent MI with LV systolic dysfunction (wall-motion index 1.2 or less, about LVEF 35% or less), trandolapril vs placebo
+  inclusion:
+    - Acute MI, screened in consecutive patients
+    - Wall-motion index 1.2 or less (about LVEF 35% or less) on echo
+    - Tolerated a 0.5 mg test dose of trandolapril
+  exclusion:
+    - Mandatory ACE inhibitor use
+    - Cardiogenic shock
+    - Renal failure or a single kidney
+  checks: [[lvef, "<=", 35]]
+  note: Exclusions are taken from the reasons listed for excluded patients
+
+"RCT TRANSFORM-HF for Acute HF 2023":
+  population: Hospitalized heart failure (any LVEF), torsemide vs furosemide at discharge
+  inclusion:
+    - Hospitalized for new or worsening heart failure
+    - "One of: LVEF 40% or less within 24 months; raised natriuretic peptide during the admission"
+  exclusion:
+    - End-stage kidney disease on dialysis
+    - Heart transplant or LVAD
+  checks: []
+  note: Full criteria are in the supplement eMethods
+
+"RCT TRILUMINATE Pivotal for Valves 2023":
+  population: Symptomatic severe tricuspid regurgitation, transcatheter edge-to-edge repair (TriClip) vs medical therapy
+  inclusion:
+    - Severe tricuspid regurgitation confirmed by a core lab
+    - NYHA class II, III or IVa
+    - PA systolic pressure under 70 mmHg
+    - Stable heart failure medical therapy for 30 days or more
+    - No other heart condition needing intervention (for example severe aortic stenosis or mitral regurgitation)
+    - Intermediate or higher surgical risk by heart team
+  exclusion: []
+  checks: [[nyha, ">=", 2]]
+  note: Full criteria are in the supplement and Table S2
+
+"RCT TRITON-TIMI 38 for CAD and ACS 2007":
+  population: Acute coronary syndrome with planned PCI, prasugrel vs clopidogrel
+  inclusion:
+    - "UA/NSTEMI: ischemic symptoms 10 minutes or more within 72 hours, TIMI risk score 3 or more, and ST deviation 1 mm or more or raised cardiac biomarker"
+    - "STEMI: within 12 hours if primary PCI planned, or within 14 days after medical treatment"
+    - Coronary anatomy known and suitable for PCI (for UA/NSTEMI)
+  exclusion:
+    - Higher bleeding risk
+    - Anemia
+    - Thrombocytopenia
+    - History of pathologic intracranial findings
+    - Any thienopyridine within 5 days
+  checks: []
+  note: Prior stroke or TIA, age 75 or older and weight under 60 kg had net harm in later analyses (discussion, not exclusion criteria)
+
+"RCT TWILIGHT for Antithrombotic 2019":
+  population: High-risk PCI patients after 3 months of ticagrelor plus aspirin, ticagrelor alone vs ticagrelor plus aspirin
+  inclusion:
+    - Successful PCI with at least one drug-eluting stent, planned for ticagrelor plus aspirin
+    - "At least one clinical feature: age 65 or older; female; troponin-positive ACS; vascular disease; diabetes on medication; chronic kidney disease"
+    - "At least one angiographic feature: multivessel disease; total stent length over 30 mm; thrombotic lesion; bifurcation with 2 stents; left main or proximal LAD lesion; calcified lesion needing atherectomy"
+    - "For randomization at 3 months: no major bleeding (BARC 3b or higher) or ischemic event, and adherent"
+  exclusion:
+    - STEMI presentation
+    - Cardiogenic shock
+    - Long-term oral anticoagulation
+    - Contraindication to aspirin or ticagrelor
+  checks: []
+  note: Full list is in supplement Tables S2 and S3
+
+"RCT VALOR-HCM for HCM 2022":
+  population: Obstructive HCM referred for septal reduction therapy, mavacamten vs placebo
+  inclusion:
+    - Age 18 or older
+    - Severe dyspnea or chest pain despite maximum tolerated medical therapy
+    - NYHA class III-IV, or class II with exertional syncope or near-syncope
+    - LVOT gradient 50 mmHg or more at rest or with provocation
+    - LVEF 60% or more
+    - Septal thickness 15 mm or more, or 13 mm or more with family history of HCM
+    - Referred for septal reduction therapy within 12 months and actively considering it
+  exclusion: []
+  checks: [[age, ">=", 18], [lvot_gradient, ">=", 50], [lvef, ">=", 60], [nyha, ">=", 2]]
+  note: The NYHA II wording is cut off in the library text; more criteria are in the design paper and supplement
+
+"RCT VICTORIA for HFrEF 2020":
+  population: HFrEF with a recent worsening event, vericiguat vs placebo
+  inclusion:
+    - Age 18 or older
+    - Chronic heart failure, NYHA class II to IV
+    - LVEF under 45% within 12 months
+    - "Raised natriuretic peptide within 30 days: sinus rhythm BNP 300 or more or NT-proBNP 1000 or more; AF BNP 500 or more or NT-proBNP 1600 or more"
+    - "Worsening event: HF hospitalization within 6 months, or IV diuretic without hospitalization within 3 months"
+  exclusion:
+    - SBP under 100 mmHg
+    - Long-acting nitrates, sGC stimulators or PDE5 inhibitors
+    - IV inotropes or LVAD
+  checks: [[age, ">=", 18], [lvef, "<", 45], [nyha, ">=", 2], [sbp, ">=", 100], [ntprobnp, ">=", 1000]]
+  note: eGFR 15 to 30 was allowed but capped at 15%; the NT-proBNP check is the sinus rhythm cut-off (a BNP of 300 or more also qualified)

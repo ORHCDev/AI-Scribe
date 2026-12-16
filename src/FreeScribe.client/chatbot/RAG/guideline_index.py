@@ -20,6 +20,29 @@ def _tokens(text: str) -> set[str]:
     return set(_TOKEN_RE.findall(text.lower()))
 
 
+_FINGERPRINTS: dict = {}  # (files' paths, sizes, dates, chunk count) -> hash, so the files are read once
+
+
+def index_fingerprint(index) -> str:
+    """A hash of the index's content, for the files built from it (glossary.json, trial_passages.json). Not the
+    index files' dates: those change when the index is copied to another PC, and the files were then rebuilt
+    (the glossary took about 300 s on a clinic PC)."""
+    import hashlib
+    index_dir = Path(getattr(index, "index_dir", "") or "")
+    files = [index_dir / CHUNKS_FILE, index_dir / EMBEDDINGS_FILE]
+    stats = tuple((str(f), f.stat().st_size, f.stat().st_mtime_ns) if f.exists() else (str(f),) for f in files)
+    memo = (stats, len(index.chunks))
+    if memo not in _FINGERPRINTS:
+        h = hashlib.sha1()
+        if files[0].exists():
+            with open(files[0], "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+        h.update(f"{files[1].stat().st_size if files[1].exists() else 0}:{len(index.chunks)}".encode())
+        _FINGERPRINTS[memo] = h.hexdigest()
+    return _FINGERPRINTS[memo]
+
+
 def context_text(chunk: dict) -> str:
     """Text used for both embedding and reranking: guideline name and section give the
     models the context a bare passage lacks (e.g. that it is the chronic coronary disease

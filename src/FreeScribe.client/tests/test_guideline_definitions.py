@@ -59,3 +59,13 @@ def test_glossary_rebuilt_when_index_changes(tmp_path):
     index.chunks[0]["text"] = "1 (I, A): In refractory hypertension, refer."
     (tmp_path / "chunks.jsonl").write_text("changed index")
     assert gs.glossary(index) == {"G": {"refractory hypertension": [1]}}
+
+
+def test_glossary_kept_when_index_is_copied(tmp_path, monkeypatch):
+    import os
+    (tmp_path / "chunks.jsonl").write_text("x")
+    index = _FakeIndex(tmp_path)
+    first = gs.glossary(index)
+    os.utime(tmp_path / "chunks.jsonl", (1, 1))  # a copy has new file dates, the same content
+    monkeypatch.setattr(gs, "_build_glossary", lambda _: (_ for _ in ()).throw(AssertionError("rebuilt")))
+    assert gs.glossary(_FakeIndex(tmp_path)) == first

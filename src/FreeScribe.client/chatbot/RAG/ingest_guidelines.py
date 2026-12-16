@@ -1331,6 +1331,11 @@ def main():
     terms = glossary(GuidelineIndex(out), use_cache=False)
     print(f"Wrote glossary: {sum(len(t) for t in terms.values())} terms from {len(terms)} guidelines")
 
+    # And each trial's own-paper passages (enrolment criteria, summary), so trial questions do not search them.
+    from chatbot.RAG import guideline_search, trial_passages
+    guideline_search._INDEX = GuidelineIndex(out)
+    print(f"Wrote trial passages: {trial_passages.precompute()} trials")
+
 
 if __name__ == "__main__":
     main()

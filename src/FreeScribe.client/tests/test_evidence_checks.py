@@ -403,3 +403,45 @@ def test_missing_data_repeats_are_dropped():
 def test_plan_queries_written_as_objects():
     reply = '{"checklist": [], "queries": [{"query": "statin intolerance"}, "AF anticoagulation"]}'
     assert checks.parse_plan(reply, 8)[1] == ["statin intolerance", "AF anticoagulation"]
+
+
+def test_trial_criterion_without_yes_but_with_a_quote():
+    conds = checks.criteria_as_conditions([["aged at least 18 years", "inclusion", "68 yo"],
+                                           ["prior stroke", "exclusion", "had a stroke"],
+                                           ["diagnosed hypertension", "inclusion", "treated hypertension",
+                                            "treated hypertension"]])
+    assert conds[0] == {"condition": "aged at least 18 years", "status": "met", "evidence": "68 yo"}
+    assert conds[1]["status"] == "unknown"
+    assert conds[2]["status"] == "met" and conds[2]["evidence"] == "treated hypertension"
+
+
+def test_evidence_rag_prompts_format():
+    """Every Evidence Rag prompt in the yaml fills with .format(): a stray brace makes the step fail silently."""
+    import os
+    from string import Formatter
+    import yaml
+    path = os.path.join(os.path.dirname(__file__), "..", "prompts", "chatbot_prompts.yaml")
+    prompts = {k: v for k, v in yaml.safe_load(open(path, encoding="utf-8")).items() if k.startswith("evidence_rag")}
+    assert prompts
+    for key, text in prompts.items():
+        fields = {f for _, f, _, _ in Formatter().parse(text) if f}
+        text.format(**{f: "x" for f in fields})
+
+
+def test_evidence_before_verdict_order():
+    # the prompts ask for the evidence before the verdict; the older order still parses
+    conds = checks.criteria_as_conditions([
+        ["LVEF 35% or less", "inclusion", "LVEF is 25%", "yes"],
+        ["prior stroke", "exclusion", "", "unknown"],
+        ["aged 18 to 75", "inclusion", "68 yo", "no"],
+        ["NYHA class II to IV", "inclusion", "unknown", ""]])
+    assert conds[0] == {"condition": "LVEF 35% or less", "status": "met", "evidence": "LVEF is 25%"}
+    assert conds[1]["status"] == "unknown" and conds[1]["evidence"] == ""
+    assert conds[2] == {"condition": "aged 18 to 75", "status": "not_met", "evidence": "68 yo"}
+    assert conds[3]["status"] == "unknown"
+    letter = "LVEF is 25%. NYHA 2."
+    text = '{"recommendations": [{"n": 1, "conditions": [["LVEF 40% or less", "LVEF is 25%", "met"], ' \
+           '["NYHA class II to IV", "met", "NYHA 2"], ["on dialysis", "", "unknown"]]}]}'
+    out = checks.rec_statuses(text, [1], letter)
+    assert [c["status"] for c in out[1]["conditions"]] == ["met", "met", "unknown"]
+    assert out[1]["conditions"][0]["evidence"] == "LVEF is 25%"

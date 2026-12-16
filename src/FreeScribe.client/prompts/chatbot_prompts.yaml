@@ -974,8 +974,11 @@ evidence_rag_conditions: |
   Name each condition as the recommendation states it, in a few words (e.g. "LVEF 40% or less", "eGFR above
   30"), never a category name such as "risk category". Each evidence is the shortest exact quote that shows it.
 
-  Respond ONLY with JSON, one [condition, status, evidence] list per condition:
-  {{"recommendations": [{{"n": 1, "conditions": [["LVEF 40% or less", "met", "LVEF is 25%"], ["NYHA class II to IV", "unknown", ""]]}}]}}
+  Write the evidence before the status: first copy the letter's words about this condition (or "" when it says
+  nothing), then decide the status from those words.
+
+  Respond ONLY with JSON, one [condition, evidence, status] list per condition:
+  {{"recommendations": [{{"n": 1, "conditions": [["LVEF 40% or less", "LVEF is 25%", "met"], ["NYHA class II to IV", "", "unknown"]]}}]}}
 # EvidenceRAGWorkflow: the answer as JSON (only eligible recommendations become suggestions)
 evidence_rag_answer: |
   You are a cardiology advisor helping a clinician decide the NEXT steps for a patient. Read the question, the
@@ -1072,12 +1075,14 @@ evidence_rag_trial_criteria: |
   PATIENT LETTER
   {patient_context}
 
-  TRIALS (each with passages from its own paper)
+  TRIALS (each with its enrolment criteria list, or passages from its own paper when it has no list)
   {trials}
 
-  For each trial, list its main enrolment criteria exactly as its passages state them, each marked "inclusion"
-  (patients had to have it, e.g. "LVEF 35% or less") or "exclusion" (patients with it were left out, e.g. "acute
-  pulmonary edema"). Only criteria written in the passages; an empty list when they give none. Why patients
+  For each trial, take each criterion of its list as written, kept as "inclusion" or "exclusion" as the list
+  marks it. A trial without a list: list its main enrolment criteria exactly as its passages state them, each
+  marked "inclusion" (patients had to have it, e.g. "LVEF 35% or less") or "exclusion" (patients with it
+  were left out, e.g. "acute pulmonary edema"). Only criteria in the list or written in the passages; an
+  empty list when they give none. Why patients
   left or were dropped after screening (withdrew consent, lost to follow-up, protocol violation, counts in a flow
   diagram) are not enrolment criteria. For each, say
   whether the letter shows the patient HAS it:
@@ -1106,8 +1111,12 @@ evidence_rag_trial_criteria: |
   "Indication for" the treatment the trial tested is left out like taking it.
   Each criterion in a few words; each evidence the shortest exact quote that shows it.
 
-  Respond ONLY with JSON, one [criterion, inclusion or exclusion, yes / no / unknown, evidence] list per criterion:
-  {{"trials": [{{"n": 1, "criteria": [["LVEF 35% or less", "inclusion", "yes", "LVEF is 25%"], ["acute pulmonary edema", "exclusion", "unknown", ""]]}}]}}
+  Write the evidence before the answer: first copy the letter's words about this criterion (or "" when it says
+  nothing), then decide yes / no / unknown from those words.
+
+  Respond ONLY with JSON, one [criterion, inclusion or exclusion, evidence, yes / no / unknown] list per
+  criterion, always all four (evidence "" when unknown):
+  {{"trials": [{{"n": 1, "criteria": [["LVEF 35% or less", "inclusion", "LVEF is 25%", "yes"], ["acute pulmonary edema", "exclusion", "", "unknown"]]}}]}}
 # EvidenceRAGWorkflow trial mode: name, what it tested and why it fits, for each trial not excluded
 evidence_rag_trial_answer: |
   You help a clinician see which randomized trials enrolled patients like this one. Read the question, the

@@ -6,7 +6,8 @@ import logging
 import re
 from pathlib import Path
 
-from chatbot.RAG.guideline_index import CHUNKS_FILE, EMBEDDINGS_FILE, GuidelineIndex, context_text
+from chatbot.RAG.guideline_index import (CHUNKS_FILE, EMBEDDINGS_FILE, GuidelineIndex, context_text,
+                                         index_fingerprint)
 
 _INDEX: GuidelineIndex | None = None
 
@@ -34,6 +35,64 @@ def _rerank_logits(vec_search, query: str, docs: list[dict], key: str) -> list[f
     by_id = {id(d): float(s) for s, d in scored}
     return [by_id[id(d)] for d in docs]
 PER_SOURCE_CAP = 5  # keep room for a second guideline so differences can be shown
+
+# Before MedCPT, the candidates can be cut to the best `rerank_top` by reciprocal rank fusion (RRF) of their vector
+# rank and their BM25 keyword rank. MedCPT time is proportional to the passages it scores (about 0.2 s each on a
+# clinic PC without a GPU). Measured on 8 letters, every pick read against its letter: RRF top 20 -> MedCPT picked
+# as many fitting recommendations as MedCPT over all 40 (83 vs 79 of 142; 21 vs 24 wrong) and the same trials
+# but one; RRF or BM25 alone, without MedCPT, picked 2-3 times as many wrong ones (61 and 71 of 158).
+RRF_K = 60
+_BM25_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*")
+_BM25_STOP = {"the", "a", "an", "of", "and", "or", "to", "in", "for", "with", "on", "is", "are", "be", "by", "at",
+              "as", "that", "this", "it", "from", "was", "were", "who", "which", "patients", "patient"}
+_BM25_STATS = None  # (index, {term: idf}, average passage length), built on first use (about 1 s)
+
+
+def _bm25_tokens(text: str) -> list[str]:
+    return [t for t in _BM25_TOKEN_RE.findall((text or "").lower()) if t not in _BM25_STOP]
+
+
+def _bm25_stats(index) -> tuple[dict, float]:
+    global _BM25_STATS
+    if _BM25_STATS is None or _BM25_STATS[0] is not index:
+        import math
+        from collections import Counter
+        df, total = Counter(), 0
+        for c in index.chunks:
+            toks = _bm25_tokens(context_text(c))
+            df.update(set(toks))
+            total += len(toks)
+        n = max(len(index.chunks), 1)
+        idf = {t: math.log(1 + (n - k + 0.5) / (k + 0.5)) for t, k in df.items()}
+        _BM25_STATS = (index, idf, total / n)
+    return _BM25_STATS[1], _BM25_STATS[2]
+
+
+def _bm25(query: str, text: str, idf: dict, avgdl: float, k1: float = 1.5, b: float = 0.75) -> float:
+    from collections import Counter
+    d = Counter(_bm25_tokens(text))
+    dl = sum(d.values())
+    return sum(idf.get(t, 0.0) * d[t] * (k1 + 1) / (d[t] + k1 * (1 - b + b * dl / (avgdl or 1)))
+               for t in set(_bm25_tokens(query)) if t in d)
+
+
+def rrf_cut(index, query_vec, query: str, hits: list[dict], key: str, n: int) -> list[dict]:
+    """The n hits ranked best by RRF of their vector rank (cosine to query_vec) and their BM25 rank (query
+    against hit[key]), in their original order."""
+    if len(hits) <= n:
+        return hits
+    import numpy as np
+    q = np.asarray(query_vec, dtype=np.float32)
+    q = q / (np.linalg.norm(q) + 1e-8)
+    with np.errstate(all="ignore"):
+        sims = index.embeddings[[h["id"] for h in hits]] @ q
+    idf, avgdl = _bm25_stats(index)
+    bm = [_bm25(query, h[key], idf, avgdl) for h in hits]
+    vec_rank = {int(i): r for r, i in enumerate(np.argsort(-sims, kind="stable"))}
+    bm_rank = {i: r for r, i in enumerate(sorted(range(len(hits)), key=lambda i: -bm[i]))}
+    fused = sorted(range(len(hits)), key=lambda i: -(1 / (RRF_K + vec_rank[i]) + 1 / (RRF_K + bm_rank[i])))
+    keep = set(fused[:n])
+    return [h for i, h in enumerate(hits) if i in keep]
 
 
 def _index() -> GuidelineIndex:
@@ -68,9 +127,11 @@ def retrieve_guideline_passages(
     doc_type: str | None = None,
     kinds: tuple[str, ...] | None = None,
     query_vector=None,
+    rerank_top: int | None = None,
 ) -> list[dict]:
     """
     1. Vector search for the question (and any rewritten queries); union of candidates.
+       With `rerank_top`, only the best rerank_top of them by RRF (vector + BM25) go on to MedCPT.
     2. MedCPT rerank against the original question, adjusted by chunk kind.
     3. Drop discussion chunks that repeat a selected recommendation; cap per guideline.
     `doc_type` ("guideline" or "study") keeps only that kind of document; chunks from an index built
@@ -81,10 +142,13 @@ def retrieve_guideline_passages(
     index = _index()
     kind_boost = KIND_BOOST if kind_boost is None else kind_boost
     pool: dict[int, dict] = {}
+    main_vec = None
     for q in [query, *(extra_queries or [])]:
         if not q:
             continue
         vec = query_vector if (q == query and query_vector is not None) else vec_search.model.encode(q)
+        if q == query:
+            main_vec = vec
         for h in index.search(vec, query=q, top_k=candidates, source=source or None,
                               doc_type=doc_type, kinds=kinds):
             pool.setdefault(h["id"], h)
@@ -93,6 +157,8 @@ def retrieve_guideline_passages(
     hits = list(pool.values())
     for h in hits:
         h["rerank_text"] = context_text(h)
+    if rerank_top and main_vec is not None:
+        hits = rrf_cut(index, main_vec, query, hits, "rerank_text", rerank_top)
     # Rerank against the original question only. Also scoring the rewrite helped informal
     # questions but hurt others on the gold set (hit@8 1.00 -> 0.95), so rewrites only widen
     # the candidate pool.
@@ -269,18 +335,11 @@ GLOSSARY_FILE = "glossary.json"
 
 
 def _glossary_key(index) -> str:
-    """Changes when the index files or the glossary rules change, so a stale cache file is never used."""
+    """Changes when the index content or the glossary rules change, so a stale cache file is never used."""
     import hashlib
     parts = [str(GLOSSARY_MAX_SHARE), _GLOSSARY_BAD.pattern, " ".join(sorted(_GLOSSARY_STOP))]
     parts += [p.pattern for p in GLOSSARY_PATTERNS]
-    index_dir = getattr(index, "index_dir", None)
-    if index_dir is not None:
-        for name in (CHUNKS_FILE, EMBEDDINGS_FILE):
-            f = Path(index_dir) / name
-            if f.exists():
-                st = f.stat()
-                parts.append(f"{name}:{st.st_size}:{st.st_mtime_ns}")
-    parts.append(str(len(index.chunks)))
+    parts.append(index_fingerprint(index))  # the content, so a copied index keeps its glossary
     return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()
 
 
